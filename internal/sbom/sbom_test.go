@@ -3,6 +3,7 @@ package sbom
 import (
 	"encoding/json"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -12,9 +13,9 @@ import (
 func parse(t *testing.T, purls ...string) Contents {
 	t.Helper()
 	type ref map[string]string
-	var pkgs []map[string][]ref
-	for _, p := range purls {
-		pkgs = append(pkgs, map[string][]ref{"externalRefs": {{"referenceType": "purl", "referenceLocator": p}}})
+	var pkgs []map[string]any
+	for i, p := range purls {
+		pkgs = append(pkgs, map[string]any{"SPDXID": strconv.Itoa(i), "externalRefs": []ref{{"referenceType": "purl", "referenceLocator": p}}})
 	}
 	b, _ := json.Marshal(map[string]any{"packages": pkgs})
 	c, err := Parse(b)
@@ -53,12 +54,29 @@ func TestParse(t *testing.T) {
 		{"Ubuntu, with paid updates", []string{"pkg:deb/ubuntu/bash@5.2.21-2ubuntu4?os_name=ubuntu&os_version=24.04"},
 			Contents{OS: "ubuntu", OSVersion: "24.04", Libc: "glibc", HasShell: true, Packages: []model.Package{
 				{Ecosystem: "Ubuntu:24.04:LTS", Name: "bash", Version: "5.2.21-2ubuntu4"}, {Ecosystem: "Ubuntu:Pro:24.04:LTS", Name: "bash", Version: "5.2.21-2ubuntu4"}}}},
-		{"Go program without a distribution", []string{"pkg:golang/stdlib@v1.27.1", "pkg:oci/x@sha256:1"},
-			Contents{OS: "scratch", Libc: "none", Packages: []model.Package{{Ecosystem: "Go", Name: "stdlib", Version: "1.27.1"}}}},
+		{"Go program without a distribution", []string{"pkg:golang/stdlib@v1.27.1", "pkg:golang/github.com/cespare/xxhash@v2.3.0#v2", "pkg:oci/x@sha256:1"},
+			Contents{OS: "scratch", Libc: "none", Packages: []model.Package{{Ecosystem: "Go", Name: "github.com/cespare/xxhash/v2", Version: "2.3.0"}, {Ecosystem: "Go", Name: "stdlib", Version: "1.27.1"}}}},
 	} {
 		if got := parse(t, c.purls...); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s\n got %+v\nwant %+v", c.name, got, c.want)
 		}
+	}
+}
+
+func TestSoftwareOfASystemPackageCountsOnce(t *testing.T) {
+	c, err := Parse([]byte(`{"packages":[
+		{"SPDXID":"deb","externalRefs":[{"referenceType":"purl","referenceLocator":"pkg:deb/ubuntu/gosu@1.14?os_name=ubuntu&os_version=26.10"}]},
+		{"SPDXID":"go1","externalRefs":[{"referenceType":"purl","referenceLocator":"pkg:golang/stdlib@1.18.1"}]},
+		{"SPDXID":"go2","externalRefs":[{"referenceType":"purl","referenceLocator":"pkg:golang/stdlib@1.18.1"}]},
+		{"SPDXID":"go3","externalRefs":[{"referenceType":"purl","referenceLocator":"pkg:golang/stdlib@1.27.0"}]}],
+		"relationships":[
+		{"spdxElementId":"deb","relationshipType":"OTHER","relatedSpdxElement":"go1"},
+		{"spdxElementId":"go1","relationshipType":"OTHER","relatedSpdxElement":"SPDXRef-File-gosu"},
+		{"spdxElementId":"go2","relationshipType":"OTHER","relatedSpdxElement":"SPDXRef-File-gosu"},
+		{"spdxElementId":"go3","relationshipType":"OTHER","relatedSpdxElement":"SPDXRef-File-other"}]}`))
+	want := []model.Package{{Ecosystem: "Go", Name: "stdlib", Version: "1.27.0"}, {Ecosystem: "Ubuntu:26.10", Name: "gosu", Version: "1.14"}}
+	if err != nil || !reflect.DeepEqual(c.Packages, want) {
+		t.Fatalf("%v %+v", err, c.Packages)
 	}
 }
 

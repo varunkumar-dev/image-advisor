@@ -86,7 +86,7 @@ func TestSameCVEFromTwoRecordsCountsOnce(t *testing.T) {
 	p := []model.Package{{Ecosystem: "npm", Name: "a", Version: "1"}}
 	c := server(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/querybatch" {
-			fmt.Fprint(w, `{"results":[{"vulns":[{"id":"GHSA-1"},{"id":"GHSA-2"}]}]}`)
+			fmt.Fprint(w, `{"results":[{"vulns":[{"id":"GHSA-1"},{"id":"GHSA-2"},{"id":"MAL-1"}]}]}`)
 			return
 		}
 		sev := map[string]string{"/v1/vulns/GHSA-1": "HIGH", "/v1/vulns/GHSA-2": "LOW"}[r.URL.Path]

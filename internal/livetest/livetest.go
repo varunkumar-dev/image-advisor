@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -67,8 +68,8 @@ const support = `{"result":[
 // SBOM makes a contents list from package URLs.
 func SBOM(purls ...string) []byte {
 	var pkgs []any
-	for _, p := range purls {
-		pkgs = append(pkgs, map[string]any{"externalRefs": []any{map[string]string{"referenceType": "purl", "referenceLocator": p}}})
+	for i, p := range purls {
+		pkgs = append(pkgs, map[string]any{"SPDXID": strconv.Itoa(i), "externalRefs": []any{map[string]string{"referenceType": "purl", "referenceLocator": p}}})
 	}
 	b, _ := json.Marshal(map[string]any{"packages": pkgs})
 	return b
@@ -115,6 +116,9 @@ func New(t testing.TB) *World {
 	handle("kev", "/kev", func(rw http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(rw, `{"vulnerabilities":[{"cveID":"CVE-2020-1"}]}`)
 	})
+	handle("go", "/go", func(rw http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(rw, `[{"path":"github.com/Masterminds/goutils"},{"path":"golang.org/x/net"}]`)
+	})
 	handle("osv", "/v1/querybatch", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Queries []struct {
@@ -133,6 +137,10 @@ func New(t testing.TB) *World {
 			}
 			if q.Package.Name == "openssl" && q.Package.Ecosystem == "Debian:13" {
 				out = append(out, `{"vulns":[{"id":"DEBIAN-CVE-2026-1000","modified":"1"}]}`)
+				continue
+			}
+			if q.Package.Name == "github.com/Masterminds/goutils" {
+				out = append(out, `{"vulns":[{"id":"CVE-2021-4238","modified":"1"}]}`)
 				continue
 			}
 			out = append(out, `{}`)
@@ -194,7 +202,7 @@ func (w *World) push(t testing.TB, tag string, list []byte) {
 func (w *World) Client(dir string) *live.Client {
 	h, c := &http.Client{Timeout: 10 * time.Second}, cache.New(dir)
 	return &live.Client{HTTP: h, Cache: c, OSV: &osv.Client{HTTP: h, Base: w.URL, Cache: c},
-		LibraryURL: w.URL + "/library", NotesURL: w.URL + "/notes/", SupportURL: w.URL + "/support", KEVURL: w.URL + "/kev",
+		LibraryURL: w.URL + "/library", NotesURL: w.URL + "/notes/", SupportURL: w.URL + "/support", KEVURL: w.URL + "/kev", GoURL: w.URL + "/go",
 		Hub: w.Host + "/library", Mirrors: []string{w.Host + "/empty", w.Host + "/library"},
 		Generate: func(context.Context, string) ([]byte, error) {
 			return SBOM("pkg:apk/alpine/busybox@1.38.0-r9?distro=alpine-3.25.1"), nil

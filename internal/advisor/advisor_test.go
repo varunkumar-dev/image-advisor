@@ -91,7 +91,7 @@ func TestSourceFailures(t *testing.T) {
 			got = "error"
 		case res.Pick == nil:
 			got = "no pick"
-		case strings.Contains(strings.Join(res.Warnings, "\n"), "CISA") || strings.Contains(strings.Join(res.Warnings, "\n"), "unknown severity"):
+		case strings.Contains(strings.Join(res.Warnings, "\n"), "CISA") || strings.Contains(strings.Join(res.Warnings, "\n"), "detail could be read"):
 			got = "warning"
 		}
 		if got != want {
