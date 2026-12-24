@@ -55,6 +55,12 @@ Most other apps that support MCP take a configuration like this:
 
 Then ask for what you need, such as "write a Dockerfile for this project". The model calls a tool named `recommend_image`, fills in the options from your project and uses the image it gets back.
 
+### How much context it uses
+
+Very little. There's only one tool, and its description and options are about 2,600 characters, or under 1,000 tokens by our estimate. Some apps also load the description of the answer's format, which adds about 4,300 characters.
+
+A typical answer is another 1,700 to 2,400 characters, also under 1,000 tokens. It gives vulnerability counts, not the full list, and names only the ones being used in attacks. So `python:3.13`, with hundreds of vulnerabilities, takes no more room than a clean image.
+
 ## Use it from the command line
 
 ```bash
