@@ -32,16 +32,19 @@ var osNames = map[string]string{"rockylinux": "rocky", "alma": "almalinux"}
 func Parse(b []byte) (Contents, error) {
 	var doc struct {
 		Packages []struct {
+			ID           string `json:"SPDXID"`
 			ExternalRefs []struct {
 				ReferenceType    string `json:"referenceType"`
 				ReferenceLocator string `json:"referenceLocator"`
 			} `json:"externalRefs"`
 		} `json:"packages"`
+		Relationships []relationship `json:"relationships"`
 	}
 	if err := json.Unmarshal(b, &doc); err != nil {
 		return Contents{}, fmt.Errorf("read contents list: %w", err)
 	}
-	var system, language []packageurl.PackageURL
+	system, language := map[string]packageurl.PackageURL{}, map[string]packageurl.PackageURL{}
+	systemIDs := map[string]bool{}
 	out, other := Contents{Libc: "glibc"}, false
 	for _, p := range doc.Packages {
 		for _, r := range p.ExternalRefs {
@@ -54,12 +57,13 @@ func Parse(b []byte) (Contents, error) {
 			}
 			switch {
 			case u.Type == "deb" || u.Type == "apk" || u.Type == "rpm":
-				system = append(system, u)
+				system[p.ID+r.ReferenceLocator] = u
+				systemIDs[p.ID] = true
 				if out.OS == "" {
 					out.OS, out.OSVersion = distribution(u)
 				}
 			case languages[u.Type] != "":
-				language = append(language, u)
+				language[p.ID] = u
 				// These programs carry their own full package list; others do not.
 				other = other || (u.Type != "golang" && u.Type != "cargo")
 			case u.Type != "oci":
@@ -91,7 +95,11 @@ func Parse(b []byte) (Contents, error) {
 			}
 		}
 	}
-	for _, u := range language {
+	owned := ownedBySystem(doc.Relationships, systemIDs)
+	for id, u := range language {
+		if owned[id] {
+			continue
+		}
 		if p := languagePackage(u); p.Version != "" {
 			pkgs[p] = true
 		}
@@ -104,6 +112,42 @@ func Parse(b []byte) (Contents, error) {
 		return a.Ecosystem+"\x00"+a.Name+"\x00"+a.Version < b.Ecosystem+"\x00"+b.Name+"\x00"+b.Version
 	})
 	return out, nil
+}
+
+type relationship struct {
+	From string `json:"spdxElementId"`
+	Type string `json:"relationshipType"`
+	To   string `json:"relatedSpdxElement"`
+}
+
+// ownedBySystem finds the software that a distribution package installed, such
+// as the Go program in Ubuntu's gosu package. The distribution fixes it without
+// changing its version number, so only the distribution's own data counts.
+func ownedBySystem(rels []relationship, system map[string]bool) map[string]bool {
+	owned, files, ownedFiles := map[string]bool{}, map[string][]string{}, map[string]bool{}
+	for _, r := range rels {
+		if r.Type != "OTHER" {
+			continue
+		}
+		if system[r.From] {
+			owned[r.To] = true
+		} else if strings.HasPrefix(r.To, "SPDXRef-File-") {
+			files[r.From] = append(files[r.From], r.To)
+		}
+	}
+	// Docker lists software once per image layer it built on, but links only
+	// one of the copies to the owner. The others are in the same files.
+	for id := range owned {
+		for _, f := range files[id] {
+			ownedFiles[f] = true
+		}
+	}
+	for id, in := range files {
+		if !slices.ContainsFunc(in, func(f string) bool { return !ownedFiles[f] }) {
+			owned[id] = true
+		}
+	}
+	return owned
 }
 
 // distribution reads os_name and os_version, as Docker writes them, or distro,
@@ -174,6 +218,9 @@ func languagePackage(u packageurl.PackageURL) model.Package {
 		name = u.Namespace + sep + name
 	}
 	if u.Type == "golang" {
+		if u.Subpath != "" { // the v2 in github.com/cespare/xxhash/v2
+			name += "/" + u.Subpath
+		}
 		version = strings.TrimPrefix(version, "v")
 	}
 	if version == "(devel)" || version == "UNKNOWN" {

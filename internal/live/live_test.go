@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/varunkumar-dev/image-advisor/internal/livetest"
+	"github.com/varunkumar-dev/image-advisor/internal/model"
 )
 
 func TestSources(t *testing.T) {
@@ -100,5 +101,18 @@ func TestGenerateFailureIsAnError(t *testing.T) {
 	d, _, _ := c.Digest(context.Background(), "python", "3.13-alpine")
 	if _, err := c.Contents(context.Background(), "python", d, "amd64"); err == nil || !strings.Contains(err.Error(), "broken layer") {
 		t.Fatal(err)
+	}
+}
+
+func TestGoModulesKeepTheirSpelling(t *testing.T) {
+	ctx, w := context.Background(), livetest.New(t)
+	pkgs := []model.Package{{Ecosystem: "Go", Name: "github.com/masterminds/goutils", Version: "1.1.0"}, {Ecosystem: "Go", Name: "golang.org/x/net", Version: "1"}}
+	got, complete, _, err := w.Client(t.TempDir()).Vulns(ctx, pkgs)
+	if err != nil || !complete || len(got) != 1 || got[0].ID != "CVE-2021-4238" {
+		t.Fatalf("%v %v %+v", err, complete, got)
+	}
+	w.Down("go", true)
+	if _, complete, _, err := w.Client(t.TempDir()).Vulns(ctx, pkgs); err != nil || complete {
+		t.Fatalf("a possible gap was not reported: %v %v", err, complete)
 	}
 }

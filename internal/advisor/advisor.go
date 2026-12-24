@@ -258,7 +258,7 @@ func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Req
 		notes = append(notes, fmt.Sprintf("%d of %d images could not be looked up and were left out; see rejected.", failed, len(todo)))
 	}
 	if incomplete {
-		notes = append(notes, "OSV did not return the details of every vulnerability, so some have unknown severity.")
+		notes = append(notes, "Not every vulnerability detail could be read, so some vulnerabilities may be missing or have unknown severity.")
 	}
 	return notes
 }

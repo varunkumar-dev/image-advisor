@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,7 +38,7 @@ type Client struct {
 	Cache *cache.Cache
 	OSV   *osv.Client
 
-	LibraryURL, NotesURL, SupportURL, KEVURL string
+	LibraryURL, NotesURL, SupportURL, KEVURL, GoURL string
 	// Hub resolves tags. Mirrors hold the same images and are asked for their
 	// contents first, because Docker Hub limits downloads without an account.
 	Hub      string
@@ -52,6 +53,7 @@ func New(h *http.Client, c *cache.Cache) *Client {
 		NotesURL:   "https://raw.githubusercontent.com/docker-library/docs/master/",
 		SupportURL: "https://endoflife.date/api/v1/products/full",
 		KEVURL:     "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+		GoURL:      "https://storage.googleapis.com/go-vulndb/index/modules.json",
 		Hub:        "index.docker.io/library",
 		Mirrors:    []string{"mirror.gcr.io/library", "public.ecr.aws/docker/library", "index.docker.io/library"}}
 }
@@ -335,8 +337,51 @@ func created(cfg *v1.ConfigFile) string {
 	return t.UTC().Format("2006-01-02")
 }
 
+// goNames returns the exact spelling of the vulnerable Go modules that have
+// capitals in their name, by lowercase name.
+func (c *Client) goNames(ctx context.Context) (map[string][]string, error) {
+	out, _, err := saved(ctx, c.Cache, "go-names", 24*time.Hour, func(ctx context.Context) (map[string][]string, error) {
+		body, err := c.get(ctx, c.GoURL)
+		if err != nil {
+			return nil, err
+		}
+		defer body.Close()
+		var in []struct{ Path string }
+		if err := json.NewDecoder(io.LimitReader(body, maxBody)).Decode(&in); err != nil {
+			return nil, fmt.Errorf("go index: %w", err)
+		}
+		out := map[string][]string{}
+		for _, m := range in {
+			if l := strings.ToLower(m.Path); l != m.Path {
+				out[l] = append(out[l], m.Path)
+			}
+		}
+		return out, nil
+	})
+	return out, err
+}
+
 // Vulns returns the known vulnerabilities of a contents list. complete is false
-// when the details of some could not be read; those have unknown severity.
+// when not every detail could be read, so that some may be missing or have an
+// unknown severity.
 func (c *Client) Vulns(ctx context.Context, pkgs []model.Package) (found []model.Vuln, complete bool, info cache.Info, err error) {
-	return c.OSV.Vulns(ctx, pkgs)
+	// Contents lists write Go modules in lowercase, but OSV needs their exact
+	// spelling.
+	var goErr error
+	if slices.ContainsFunc(pkgs, func(p model.Package) bool { return p.Ecosystem == "Go" }) {
+		var names map[string][]string
+		names, goErr = c.goNames(ctx)
+		for _, p := range slices.Clone(pkgs) {
+			if p.Ecosystem != "Go" {
+				continue
+			}
+			for _, n := range names[strings.ToLower(p.Name)] {
+				if n != p.Name {
+					pkgs = append(slices.Clip(pkgs), model.Package{Ecosystem: "Go", Name: n, Version: p.Version})
+				}
+			}
+		}
+	}
+	found, complete, info, err = c.OSV.Vulns(ctx, pkgs)
+	return found, complete && goErr == nil, info, err
 }

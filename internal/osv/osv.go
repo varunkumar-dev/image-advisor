@@ -131,6 +131,12 @@ func (c *Client) Vulns(ctx context.Context, pkgs []model.Package) (found []model
 	}
 	covered := map[string]bool{}
 	for id, m := range ids {
+		if strings.HasPrefix(id, "MAL-") {
+			// Malicious packages that took a free name. An official image has a
+			// private module of that name, never the package.
+			delete(ids, id)
+			continue
+		}
 		m.Packages = slices.DeleteFunc(m.Packages, func(n int) bool {
 			if n >= len(pkgs) && strings.HasPrefix(id, records[distribution(asked[n].Ecosystem)]) {
 				covered[asked[n].Ecosystem] = true
