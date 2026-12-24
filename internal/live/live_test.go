@@ -1,52 +1,104 @@
-package live
+package live_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
+	"strings"
 	"testing"
 
-	"github.com/varunkumar-dev/image-advisor/internal/model"
-	"github.com/varunkumar-dev/image-advisor/internal/osv"
+	"github.com/varunkumar-dev/image-advisor/internal/livetest"
 )
 
-func client(t *testing.T, h http.HandlerFunc) *Client {
-	s := httptest.NewServer(h)
-	t.Cleanup(s.Close)
-	return &Client{HTTP: s.Client(), OSV: &osv.Client{HTTP: s.Client(), Base: s.URL}, KEVURL: s.URL + "/kev"}
+func TestSources(t *testing.T) {
+	ctx, w := context.Background(), livetest.New(t)
+	c := w.Client(t.TempDir())
+	lib, _, err := c.Library(ctx)
+	if err != nil || len(lib) != 2 || !strings.Contains(lib["python"], "3.13-slim") {
+		t.Fatalf("%v %v", err, lib)
+	}
+	if n, _, err := c.Notice(ctx, "python"); err != nil || n != "" {
+		t.Fatalf("a missing notice: %q %v", n, err)
+	}
+	if n, _, err := c.Notice(ctx, "openjdk"); err != nil || !strings.Contains(n, "deprecated") {
+		t.Fatalf("%q %v", n, err)
+	}
+	if s, _, err := c.Support(ctx); err != nil || len(s["python"]) != 2 {
+		t.Fatalf("%v %v", s, err)
+	}
+	if k, _, err := c.KEV(ctx); err != nil || len(k) != 1 {
+		t.Fatalf("%v %v", k, err)
+	}
+	w.Down("notes", true)
+	if _, _, err := c.Notice(ctx, "redis"); err == nil {
+		t.Fatal("a failed lookup looked like no notice")
+	}
 }
 
-func TestNewVulnsFetchesOnlyUnknownIDs(t *testing.T) {
-	var fetched []string
-	c := client(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/querybatch" {
-			fmt.Fprint(w, `{"results":[{"vulns":[{"id":"OLD"},{"id":"DEBIAN-CVE-2026-1111"},{"id":"GHSA-new"}]}]}`)
-			return
+func TestEmptyListsAreErrors(t *testing.T) {
+	for _, body := range []string{`{}`, `<html>`} {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
+		defer s.Close()
+		c := livetest.New(t).Client(t.TempDir())
+		c.KEVURL, c.SupportURL, c.LibraryURL = s.URL, s.URL, s.URL
+		_, _, e1 := c.KEV(context.Background())
+		_, _, e2 := c.Support(context.Background())
+		_, _, e3 := c.Library(context.Background())
+		if e1 == nil || e2 == nil || e3 == nil {
+			t.Errorf("%q was accepted: %v %v %v", body, e1, e2, e3)
 		}
-		fetched = append(fetched, r.URL.Path)
-		fmt.Fprint(w, `{"aliases":["CVE-2026-2222"],"database_specific":{"severity":"HIGH"}}`)
-	})
-	p := model.Platform{Packages: []model.Package{{Name: "a"}}, OSVIDs: []string{"OLD"}, Vulns: []model.Vuln{{ID: "CVE-2026-1111"}}}
-	got, err := c.NewVulns(context.Background(), p)
-	if err != nil || !reflect.DeepEqual(got, []model.Vuln{{ID: "CVE-2026-2222", Severity: "HIGH"}}) {
-		t.Fatalf("%v %+v", err, got)
-	}
-	if !reflect.DeepEqual(fetched, []string{"/v1/vulns/GHSA-new"}) {
-		t.Fatalf("fetched %v", fetched)
 	}
 }
 
-func TestKEV(t *testing.T) {
-	body := `{"vulnerabilities":[{"cveID":"CVE-1"},{"cveID":"CVE-2"}]}`
-	c := client(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) })
-	if got, err := c.KEV(context.Background()); err != nil || len(got) != 2 {
-		t.Fatalf("%v %v", err, got)
+func TestContents(t *testing.T) {
+	ctx, w := context.Background(), livetest.New(t)
+	c := w.Client(t.TempDir())
+	generated := ""
+	inner := c.Generate
+	c.Generate = func(ctx context.Context, ref string) ([]byte, error) { generated += ref; return inner(ctx, ref) }
+
+	d, _, err := c.Digest(ctx, "python", "3.13-slim")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, body = range []string{`{}`, `<html>`} {
-		if _, err := c.KEV(context.Background()); err == nil {
-			t.Fatalf("%q looked like an empty list", body)
-		}
+	p, err := c.Contents(ctx, "python", d, "arm64")
+	if err != nil || p.OS != "debian" || p.OSVersion != "13" || !p.HasShell || len(p.Packages) != 2 || p.Problem != "" {
+		t.Fatalf("%v %+v", err, p)
+	}
+	if p.Platform.Arch != "arm64" || p.Platform.SizeMB != 0.2 || p.Platform.Created != "2026-12-20" || p.Platform.Digest == d {
+		t.Fatalf("%+v", p.Platform)
+	}
+	if generated != "" {
+		t.Fatal("made a list although one is published")
+	}
+	if _, err := c.Contents(ctx, "python", d, "s390x"); err == nil {
+		t.Fatal("invented a platform")
+	}
+
+	d, _, _ = c.Digest(ctx, "python", "3.13-alpine")
+	p, err = c.Contents(ctx, "python", d, "amd64")
+	if err != nil || p.Libc != "musl" || generated != w.Host+"/library/python@"+p.Platform.Digest {
+		t.Fatalf("%v %+v generated for %q", err, p, generated)
+	}
+
+	// The same digest is never read twice.
+	n := w.Calls("registry")
+	w.Down("registry", true)
+	if _, err := c.Contents(ctx, "python", d, "amd64"); err != nil || w.Calls("registry") != n {
+		t.Fatalf("%v, %d extra calls", err, w.Calls("registry")-n)
+	}
+	if _, err := c.Contents(ctx, "python", d, "arm64"); err == nil {
+		t.Fatal("a failed lookup gave an answer")
+	}
+}
+
+func TestGenerateFailureIsAnError(t *testing.T) {
+	c := livetest.New(t).Client(t.TempDir())
+	c.Generate = func(context.Context, string) ([]byte, error) { return nil, errors.New("broken layer") }
+	d, _, _ := c.Digest(context.Background(), "python", "3.13-alpine")
+	if _, err := c.Contents(context.Background(), "python", d, "amd64"); err == nil || !strings.Contains(err.Error(), "broken layer") {
+		t.Fatal(err)
 	}
 }

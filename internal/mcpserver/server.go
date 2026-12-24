@@ -4,7 +4,6 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
-	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -28,18 +27,19 @@ type Input struct {
 	MaxCandidates int      `json:"max_candidates,omitempty" jsonschema:"how many images to compare, 1 to 10; default 5"`
 	MaxSizeMB     float64  `json:"max_size_mb,omitempty" jsonschema:"largest compressed download in MB; default no limit"`
 	Priority      string   `json:"priority,omitempty" jsonschema:"security (default), balanced or size"`
-	Offline       bool     `json:"offline,omitempty" jsonschema:"use only saved data, without live checks"`
+	Offline       bool     `json:"offline,omitempty" jsonschema:"use only what earlier requests saved, without the network"`
 }
 
 // New returns the MCP server.
-func New(a advisor.Advisor, version string) *mcp.Server {
+func New(a *advisor.Advisor, version string) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "image-advisor", Version: version}, &mcp.ServerOptions{Instructions: instructions})
 	open := true
 	mcp.AddTool(s, &mcp.Tool{
 		Name:  "recommend_image",
 		Title: "Recommend a container image",
 		Description: "Recommends one container image, pinned by digest, with two runners-up and the evidence: vulnerabilities, size, rebuild date and support end date. " +
-			"Use it whenever a base image or service image is needed. Covers Docker Official Images: " + strings.Join(a.Data.Names(), ", ") + ".",
+			"Use it whenever a base image or service image is needed. Covers the current Docker Official Images, such as python, node, eclipse-temurin, golang, postgres, redis, nginx and ubuntu. " +
+			"Everything is looked up live, so a first answer can take several seconds.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &open},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in Input) (*mcp.CallToolResult, model.Result, error) {
 		res, err := a.Recommend(ctx, model.Request(in))

@@ -71,7 +71,7 @@ func TestSelectVariants(t *testing.T) {
 
 func TestSelectWithoutSupportDates(t *testing.T) {
 	imgs, cycles, _ := Select("gcc", []Build{b("9.5.0", "9.5", "9"), b("15.2.0", "15.2", "15", "latest"), b("14.3.0", "14.3", "14"), b("13.4.0", "13.4", "13")}, nil, today)
-	check(t, tags(imgs), []string{"13.4|13.4|", "14.3|14.3|", "15.2|15.2|"})
+	check(t, tags(imgs), []string{"13.4|13.4|", "14.3|14.3|", "15.2|15.2|", "9.5|9.5|"})
 	check(t, cycles[0], model.Cycle{Name: "15.2"})
 }
 
@@ -82,13 +82,10 @@ func TestSelectWithoutVersions(t *testing.T) {
 	check(t, tags(imgs), []string{"27.04||27.04", "curl||curl", "latest||"})
 }
 
-func TestSelectPrefersLTSLines(t *testing.T) {
-	c := []model.Cycle{{Name: "26", EOL: "2027-01-01"}, {Name: "25", EOL: "2031-01-01", LTS: "2025-01-01"}, {Name: "21", EOL: "2029-01-01", LTS: "2023-01-01"}, {Name: "17", EOL: "2027-10-01", LTS: "2021-01-01"}}
-	builds := []Build{b("26", "latest"), b("25"), b("21"), b("17")}
-	imgs, _, _ := Select("java", builds, c, today)
-	check(t, tags(imgs), []string{"17|17|", "21|21|", "25|25|"})
-	imgs, _, _ = Select("node", builds, c, today)
-	check(t, len(imgs), 4)
+func TestSelectKeepsEverySupportedLine(t *testing.T) {
+	c := []model.Cycle{{Name: "26", EOL: "2027-01-01"}, {Name: "25", EOL: "2031-01-01", LTS: "2025-01-01"}, {Name: "21", EOL: "2029-01-01", LTS: "2023-01-01"}, {Name: "17", EOL: "2027-10-01", LTS: "2021-01-01"}, {Name: "11", EOL: "2024-01-01"}}
+	imgs, _, _ := Select("java", []Build{b("26", "latest"), b("25"), b("21"), b("17"), b("11")}, c, today)
+	check(t, tags(imgs), []string{"17|17|", "21|21|", "25|25|", "26|26|"})
 }
 
 func TestDeprecation(t *testing.T) {

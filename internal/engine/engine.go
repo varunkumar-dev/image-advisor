@@ -22,6 +22,7 @@ const (
 	exploitedPenalty  = 20.0
 	penaltyScale      = 50.0
 	dateLayout        = "2006-01-02"
+	cannotCheck       = "cannot-check"
 )
 
 type weights struct{ security, rebuild, support, trust, size float64 }
@@ -44,9 +45,6 @@ var (
 	variantRE   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 	osRE        = regexp.MustCompile(`^[a-z]{1,20}$`)
 )
-
-// Key names one platform of one image.
-func Key(ref, arch string) string { return ref + "|" + arch }
 
 // Normalize checks a request and fills in the defaults.
 func Normalize(r model.Request) (model.Request, error) {
@@ -126,8 +124,8 @@ func Normalize(r model.Request) (model.Request, error) {
 }
 
 // Recommend filters and ranks the images of one family. The request must come
-// from Normalize. extra holds vulnerabilities published since the scan, by Key.
-func Recommend(s model.Snapshot, r model.Request, asOf time.Time, extra map[string][]model.Vuln) (model.Result, error) {
+// from Normalize.
+func Recommend(s model.Snapshot, r model.Request, asOf time.Time) (model.Result, error) {
 	fam, ok := s.Families[r.Family]
 	if !ok {
 		names := make([]string, 0, len(s.Families))
@@ -139,7 +137,7 @@ func Recommend(s model.Snapshot, r model.Request, asOf time.Time, extra map[stri
 	}
 	res := model.Result{UseCase: r.UseCase, RunnersUp: []model.Scored{}, OtherCompared: []model.Scored{}, OtherVariants: []string{}, Rejected: []model.Rejected{},
 		Warnings: []string{}, NextSteps: []string{},
-		Freshness: model.Freshness{AsOf: asOf.Format(dateLayout), ScannedAt: s.GeneratedAt, Scanner: s.Scanner, LiveChecked: []string{}}}
+		Freshness: model.Freshness{CheckedAt: s.CheckedAt, Sources: []string{}}}
 
 	if fam.Deprecated {
 		res.Message = "Docker lists the " + r.Family + " image as deprecated or no longer maintained. Details: https://hub.docker.com/_/" + r.Family
@@ -149,24 +147,21 @@ func Recommend(s model.Snapshot, r model.Request, asOf time.Time, extra map[stri
 		return res, nil
 	}
 
-	want := r.Version
-	if want == "" {
-		want = defaultCycle(s, r.Family, asOf)
-	}
+	want := wanted(s, r, asOf)
 	var kept []model.Scored
 	for _, img := range s.Images {
 		if img.Family != r.Family {
 			continue
 		}
-		if filter, reason := reject(img, s, fam, r, want, asOf, extra); filter != "" {
+		if filter, reason := reject(img, s, fam, r, want, asOf); filter != "" {
 			res.Rejected = append(res.Rejected, model.Rejected{Image: img.Ref(), Filter: filter, Reason: reason})
 			continue
 		}
-		kept = append(kept, score(img, s, r.Arch, presets[r.Priority], asOf, extra))
+		kept = append(kept, score(img, s, r.Arch, presets[r.Priority], asOf))
 	}
 	for _, u := range s.Unsupported {
 		if u.Family == r.Family {
-			res.Rejected = append(res.Rejected, model.Rejected{Image: u.Image, Filter: "cannot-scan", Reason: u.Reason})
+			res.Rejected = append(res.Rejected, model.Rejected{Image: u.Image, Filter: cannotCheck, Reason: u.Reason})
 		}
 	}
 	res.OtherVariants = otherVariants(s, fam, r, want)
@@ -191,19 +186,19 @@ func Recommend(s model.Snapshot, r model.Request, asOf time.Time, extra map[stri
 	return res, nil
 }
 
-// defaultCycle is the newest supported release line that was scanned. Families
+// defaultCycle is the newest supported release line that Docker publishes. Families
 // with long-term support lines use the newest of those.
 func defaultCycle(s model.Snapshot, family string, asOf time.Time) string {
-	scanned := map[string]bool{}
+	offered := map[string]bool{}
 	for _, i := range s.Images {
 		if i.Family == family {
-			scanned[i.Version] = true
+			offered[i.Version] = true
 		}
 	}
 	first, hasLTS := "", false
 	var cycles []model.Cycle
 	for _, c := range s.Families[family].Cycles {
-		if scanned[c.Name] {
+		if offered[c.Name] {
 			cycles = append(cycles, c)
 			hasLTS = hasLTS || c.LTS != ""
 		}
@@ -276,38 +271,80 @@ func platform(i model.Image, arch string) (model.Platform, bool) {
 	return model.Platform{}, false
 }
 
-func reject(i model.Image, s model.Snapshot, f model.Family, r model.Request, want string, asOf time.Time, extra map[string][]model.Vuln) (filter, reason string) {
+// Candidates returns the images worth looking inside: the ones that pass every
+// filter that needs no contents, newest version first.
+func Candidates(s model.Snapshot, r model.Request, asOf time.Time) []model.Image {
+	f := s.Families[r.Family]
+	want := wanted(s, r, asOf)
+	var out []model.Image
+	for _, i := range s.Images {
+		if filter, _ := rejectByName(i, f, r, want, asOf); i.Family == r.Family && filter == "" {
+			out = append(out, i)
+		}
+	}
+	position := func(i model.Image) int {
+		return slices.IndexFunc(f.Cycles, func(c model.Cycle) bool { return c.Name == i.Version })
+	}
+	sort.SliceStable(out, func(i, j int) bool { return position(out[i]) < position(out[j]) })
+	return out
+}
+
+// wanted is the requested version, or the one to use when none is.
+func wanted(s model.Snapshot, r model.Request, asOf time.Time) string {
+	if r.Version != "" {
+		return r.Version
+	}
+	return defaultCycle(s, r.Family, asOf)
+}
+
+func rejectByName(i model.Image, f model.Family, r model.Request, want string, asOf time.Time) (filter, reason string) {
 	c, _ := cycleOf(f, i.Version)
 	switch {
 	case ended(c, asOf):
 		return "support", strings.TrimSpace("support ended " + c.EOL)
-	case i.OSEnded:
-		return "support", fmt.Sprintf("is built on %s %s, which is out of support, so its vulnerability data is incomplete", i.OS, i.OSVersion)
 	case want != "" && i.Version == "":
 		return "version", "has no version in its name"
 	case want != "" && !inLine(want, i.Version):
 		return "version", fmt.Sprintf("is version %s, not %s", i.Version, want)
 	case !hasVariant(i, r.Variant, f.DefaultVariant):
 		return "variant", "is the " + variantName(i.Variant) + " variant"
+	case !slices.Contains(r.Sources, i.Publisher):
+		return "publisher", "publisher is " + i.Publisher
+	}
+	for _, a := range r.Arch {
+		if _, ok := platform(i, a); !ok {
+			return "arch", "has no " + a + " build"
+		}
+	}
+	return "", ""
+}
+
+func reject(i model.Image, s model.Snapshot, f model.Family, r model.Request, want string, asOf time.Time) (filter, reason string) {
+	if filter, reason = rejectByName(i, f, r, want, asOf); filter != "" {
+		return filter, reason
+	}
+	for _, a := range r.Arch {
+		if p, _ := platform(i, a); p.Digest == "" {
+			return cannotCheck, "was not looked up"
+		}
+	}
+	switch {
+	case i.OSEnded:
+		return "support", fmt.Sprintf("is built on %s %s, which is out of support, so its vulnerability data is incomplete", i.OS, i.OSVersion)
 	case r.OS != "any" && r.OS != i.OS:
 		return "os", "is " + i.OS
 	case r.Libc != "any" && r.Libc != i.Libc:
 		return "libc", "uses " + i.Libc
-	case !slices.Contains(r.Sources, i.Publisher):
-		return "publisher", "publisher is " + i.Publisher
 	case r.NeedsShell == "yes" && !i.HasShell:
 		return "shell", "has no shell"
 	}
 	for _, a := range r.Arch {
-		p, ok := platform(i, a)
-		if !ok {
-			return "arch", "has no " + a + " build"
-		}
+		p, _ := platform(i, a)
 		if r.MaxSizeMB > 0 && p.SizeMB > r.MaxSizeMB {
 			return "size", fmt.Sprintf("is %.1f MB on %s", p.SizeMB, a)
 		}
-		for _, v := range merged(p, extra[Key(i.Ref(), a)]) {
-			if v.Fixable && !v.KernelOnly && slices.Contains(s.KEV, v.ID) {
+		for _, v := range p.Vulns {
+			if v.Fixable && slices.Contains(s.KEV, v.ID) {
 				return "known-exploited", v.ID + " is being exploited and already has a fix"
 			}
 		}
@@ -315,21 +352,7 @@ func reject(i model.Image, s model.Snapshot, f model.Family, r model.Request, wa
 	return "", ""
 }
 
-// merged adds vulnerabilities found since the scan, skipping ones it already had.
-func merged(p model.Platform, extra []model.Vuln) []model.Vuln {
-	if len(extra) == 0 {
-		return p.Vulns
-	}
-	out := slices.Clone(p.Vulns)
-	for _, v := range extra {
-		if !slices.ContainsFunc(out, func(o model.Vuln) bool { return o.ID == v.ID }) {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
-func score(i model.Image, s model.Snapshot, archs []string, w weights, asOf time.Time, extra map[string][]model.Vuln) model.Scored {
+func score(i model.Image, s model.Snapshot, archs []string, w weights, asOf time.Time) model.Scored {
 	out := model.Scored{Image: i.Ref(), Pinned: i.Pinned(), Variant: variantName(i.Variant), OS: i.OS + " " + i.OSVersion, Libc: i.Libc, HasShell: i.HasShell}
 	worst := -1.0
 	for _, a := range archs {
@@ -338,14 +361,10 @@ func score(i model.Image, s model.Snapshot, archs []string, w weights, asOf time
 			out.Rebuilt = p.Created
 		}
 		out.SizeMB = max(out.SizeMB, p.SizeMB)
-		sum := model.VulnSummary{KnownExploited: []string{}, NewSinceScan: []string{}}
+		sum := model.VulnSummary{KnownExploited: []string{}}
 		penalty := 0.0
-		for n, v := range merged(p, extra[Key(i.Ref(), a)]) {
+		for _, v := range p.Vulns {
 			sum.Total++
-			if v.KernelOnly {
-				sum.KernelHeadersOnly++
-				continue
-			}
 			pts := severityPoints[v.Severity]
 			if pts == 0 {
 				pts = severityPoints["UNKNOWN"]
@@ -362,13 +381,9 @@ func score(i model.Image, s model.Snapshot, archs []string, w weights, asOf time
 				sum.KnownExploited = append(sum.KnownExploited, v.ID)
 				pts += exploitedPenalty
 			}
-			if n >= len(p.Vulns) {
-				sum.NewSinceScan = append(sum.NewSinceScan, v.ID)
-			}
 			penalty += pts
 		}
 		sort.Strings(sum.KnownExploited)
-		sort.Strings(sum.NewSinceScan)
 		if penalty > worst {
 			worst, out.Vulns = penalty, sum
 		}
@@ -451,7 +466,7 @@ func versionProblem(s model.Snapshot, r model.Request, f model.Family, asOf time
 				}
 			}
 			slices.Sort(have)
-			return fmt.Sprintf("%s version %s is supported, but this tool does not scan it. Scanned versions: %s.", r.Family, r.Version, strings.Join(slices.Compact(have), ", "))
+			return fmt.Sprintf("%s version %s is supported, but Docker publishes no image for it. Published versions: %s.", r.Family, r.Version, strings.Join(slices.Compact(have), ", "))
 		}
 		over, lastEOL = true, max(lastEOL, c.EOL)
 	}
@@ -479,8 +494,8 @@ func nothingLeft(res model.Result) string {
 			top = f
 		}
 	}
-	if count["cannot-scan"] == len(rej) {
-		return "This image cannot be scanned reliably yet, so there is no recommendation. Reason: " + rej[0].Reason + "."
+	if count[cannotCheck] == len(rej) {
+		return "This image cannot be checked reliably, so there is no recommendation. Reason: " + rej[0].Reason + "."
 	}
 	msg := fmt.Sprintf("No image passed the filters. The %q filter removed the most: %d of %d.", top, count[top], len(rej))
 	if len(res.OtherVariants) > 0 {
