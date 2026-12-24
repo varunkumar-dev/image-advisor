@@ -147,7 +147,7 @@ func Recommend(s model.Snapshot, r model.Request, asOf time.Time) (model.Result,
 		return res, nil
 	}
 
-	want := wanted(s, r, asOf)
+	want := WithVersion(s, r, asOf).Version
 	var kept []model.Scored
 	for _, img := range s.Images {
 		if img.Family != r.Family {
@@ -272,10 +272,11 @@ func platform(i model.Image, arch string) (model.Platform, bool) {
 }
 
 // Candidates returns the images worth looking inside: the ones that pass every
-// filter that needs no contents, newest version first.
+// filter that needs no contents, newest version first. The request must have a
+// version, unless the images have none.
 func Candidates(s model.Snapshot, r model.Request, asOf time.Time) []model.Image {
 	f := s.Families[r.Family]
-	want := wanted(s, r, asOf)
+	want := r.Version
 	var out []model.Image
 	for _, i := range s.Images {
 		if filter, _ := rejectByName(i, f, r, want, asOf); i.Family == r.Family && filter == "" {
@@ -289,12 +290,13 @@ func Candidates(s model.Snapshot, r model.Request, asOf time.Time) []model.Image
 	return out
 }
 
-// wanted is the requested version, or the one to use when none is.
-func wanted(s model.Snapshot, r model.Request, asOf time.Time) string {
-	if r.Version != "" {
-		return r.Version
+// WithVersion fills in the version to use when the request names none. It must
+// be settled before the lookups, which can remove images.
+func WithVersion(s model.Snapshot, r model.Request, asOf time.Time) model.Request {
+	if r.Version == "" {
+		r.Version = defaultCycle(s, r.Family, asOf)
 	}
-	return defaultCycle(s, r.Family, asOf)
+	return r
 }
 
 func rejectByName(i model.Image, f model.Family, r model.Request, want string, asOf time.Time) (filter, reason string) {
@@ -447,8 +449,8 @@ func better(a, b model.Scored) bool {
 
 // versionProblem explains a requested version that is unknown or out of support.
 func versionProblem(s model.Snapshot, r model.Request, f model.Family, asOf time.Time) string {
-	if r.Version == "" {
-		return ""
+	if r.Version == "" || len(s.Unsupported) > 0 {
+		return "" // it exists, but could not be checked
 	}
 	newest, lastEOL, over := defaultCycle(s, r.Family, asOf), "", false
 	for _, c := range f.Cycles {
@@ -483,6 +485,11 @@ func nothingLeft(res model.Result) string {
 	rej := res.Rejected
 	if len(rej) == 0 {
 		return "Docker publishes no supported Linux build of this image for amd64 or arm64."
+	}
+	// What was not asked for does not explain why nothing is left.
+	asked := slices.DeleteFunc(slices.Clone(rej), func(r model.Rejected) bool { return r.Filter == "version" || r.Filter == "variant" })
+	if len(asked) > 0 {
+		rej = asked
 	}
 	count := map[string]int{}
 	top := ""

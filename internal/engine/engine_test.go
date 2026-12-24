@@ -312,7 +312,7 @@ func TestCandidates(t *testing.T) {
 	for version, want := range map[string][]string{"": {"3.13"}, "3.12": {"3.12"}, "3": {"3.13", "3.12"}, "4": nil} {
 		n, _ := Normalize(model.Request{Family: "python", Version: version})
 		var got []string
-		for _, i := range Candidates(s, n, asOf) {
+		for _, i := range Candidates(s, WithVersion(s, n, asOf), asOf) {
 			got = append(got, i.Tag)
 		}
 		if !reflect.DeepEqual(got, want) {
