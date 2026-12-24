@@ -4,6 +4,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -20,7 +21,7 @@ type Input struct {
 	Version       string   `json:"version,omitempty" jsonschema:"runtime version such as 3.13; leave it out for the newest supported version"`
 	Variant       string   `json:"variant,omitempty" jsonschema:"kind of build, such as jre for running Java, fpm for PHP-FPM or management for RabbitMQ; leave it out for the default; the answer lists the others in other_variants"`
 	Arch          []string `json:"arch,omitempty" jsonschema:"processor types the image must support, such as amd64 or arm64; default amd64"`
-	Libc          string   `json:"libc,omitempty" jsonschema:"glibc, musl or any (default); choose glibc if the project has prebuilt binaries that need it"`
+	Libc          string   `json:"libc,omitempty" jsonschema:"glibc, musl or any (default); choose glibc if the project installs prebuilt binaries that have no musl version, as with some Python wheels (PyTorch and TensorFlow, for example) and Node native modules"`
 	OS            string   `json:"os,omitempty" jsonschema:"limit to one distribution, such as debian or alpine; default any"`
 	NeedsShell    string   `json:"needs_shell,omitempty" jsonschema:"yes if start scripts need a shell, no, or unknown (default)"`
 	Sources       []string `json:"sources,omitempty" jsonschema:"allowed publishers: official, verified, community; default official and verified"`
@@ -41,7 +42,14 @@ func New(a *advisor.Advisor, version string) *mcp.Server {
 			"Use it whenever a base image or service image is needed. Covers the current Docker Official Images, such as python, node, eclipse-temurin, golang, postgres, redis, nginx and ubuntu. " +
 			"Everything is looked up live, so a first answer can take several seconds.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &open},
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in Input) (*mcp.CallToolResult, model.Result, error) {
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in Input) (*mcp.CallToolResult, model.Result, error) {
+		if token := req.Params.GetProgressToken(); token != nil {
+			ctx = advisor.WithProgress(ctx, func(done, total int) {
+				// Progress is only for show, so a failure to send it is ignored.
+				_ = req.Session.NotifyProgress(ctx, &mcp.ProgressNotificationParams{ProgressToken: token,
+					Message: fmt.Sprintf("Checked %d of %d images", done, total), Progress: float64(done), Total: float64(total)})
+			})
+		}
 		res, err := a.Recommend(ctx, model.Request(in))
 		if err != nil {
 			return nil, model.Result{}, err

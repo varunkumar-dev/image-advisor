@@ -48,6 +48,13 @@ var ErrStale = errors.New("a source cannot be reached and the saved data is more
 // Docker's image names for the distributions, to look up their support dates.
 var distributions = map[string]string{"debian": "debian", "alpine": "alpine", "ubuntu": "ubuntu", "rocky": "rockylinux", "almalinux": "almalinux"}
 
+type progressKey struct{}
+
+// WithProgress has report called as images are looked up. Calls never overlap.
+func WithProgress(ctx context.Context, report func(done, total int)) context.Context {
+	return context.WithValue(ctx, progressKey{}, report)
+}
+
 // evidence keeps track of which sources were used and how old their data is.
 type evidence struct {
 	mu     sync.Mutex
@@ -225,13 +232,26 @@ func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Req
 		complete bool
 	}
 	results := make([]outcome, len(todo))
-	var wg sync.WaitGroup
+	report, _ := ctx.Value(progressKey{}).(func(done, total int))
+	if report == nil {
+		report = func(int, int) {}
+	}
+	report(0, len(todo))
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		done int
+	)
 	for n := range todo {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			o := &results[n]
 			o.problem, o.complete, o.err = a.fill(ctx, &todo[n], r.Arch, support, asOf, ev)
+			mu.Lock()
+			defer mu.Unlock()
+			done++
+			report(done, len(todo))
 		}()
 	}
 	wg.Wait()
@@ -281,28 +301,53 @@ func (a *Advisor) fill(ctx context.Context, img *model.Image, archs []string, su
 	ev.add("The image registry", info)
 	img.Digest = digest
 	img.Platforms = slices.Clone(img.Platforms)
+
+	// The processor types are read at the same time, then checked in order, so
+	// that the answer does not depend on which one came first.
+	type reading struct {
+		contents live.Contents
+		complete bool
+		info     cache.Info
+		err      error
+	}
+	reads := make([]reading, len(img.Platforms))
+	var wg sync.WaitGroup
+	for n, p := range img.Platforms {
+		if !slices.Contains(archs, p.Arch) {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			o := &reads[n]
+			if o.contents, o.err = a.Source.Contents(ctx, img.Repo, digest, p.Arch); o.err != nil || o.contents.Problem != "" {
+				return
+			}
+			o.contents.Platform.Vulns, o.complete, o.info, o.err = a.Source.Vulns(ctx, o.contents.Packages)
+			if o.err != nil && !errors.Is(o.err, osv.ErrNoData) {
+				o.err = fmt.Errorf("vulnerabilities: %w", o.err)
+			}
+		}()
+	}
+	wg.Wait()
+
 	complete = true
 	for n, p := range img.Platforms {
 		if !slices.Contains(archs, p.Arch) {
 			continue
 		}
-		c, err := a.Source.Contents(ctx, img.Repo, digest, p.Arch)
-		if err != nil {
-			return "", false, err
+		o := reads[n]
+		switch {
+		case errors.Is(o.err, osv.ErrNoData):
+			return o.err.Error(), false, nil
+		case o.err != nil:
+			return "", false, o.err
+		case o.contents.Problem != "":
+			return o.contents.Problem, false, nil
 		}
-		if c.Problem != "" {
-			return c.Problem, false, nil
-		}
-		found, all, info, err := a.Source.Vulns(ctx, c.Packages)
-		if errors.Is(err, osv.ErrNoData) {
-			return err.Error(), false, nil
-		}
-		if err != nil {
-			return "", false, fmt.Errorf("vulnerabilities: %w", err)
-		}
-		ev.add("OSV", info)
-		complete = complete && all
-		c.Platform.Vulns = found
+		ev.add("OSV", o.info)
+		complete = complete && o.complete
+		c := o.contents
 		img.Platforms[n] = c.Platform
 		img.OS, img.OSVersion, img.Libc, img.HasShell = c.OS, c.OSVersion, c.Libc, c.HasShell
 	}

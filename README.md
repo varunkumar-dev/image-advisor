@@ -5,7 +5,7 @@ Ask an AI model for a Dockerfile and it picks the base image from memory. It can
 image-advisor fixes that. It's a small program your AI app can call to ask "which image should I use?". It looks up the current facts, compares the options and answers with one image, pinned to an exact build:
 
 ```
-$ ./image-advisor recommend --family python --version 3.13 --libc glibc
+$ image-advisor recommend --family python --version 3.13 --libc glibc
 
 Use: python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
 
@@ -34,17 +34,17 @@ cd image-advisor
 ```
 
 ```bash
-go build -o image-advisor .
+go install -ldflags "-s -w" .
 ```
 
-The program is about 85 MB, because the tool that reads image contents is built in.
+The first build can take a few minutes, mostly for downloads. It puts one program in Go's `bin` folder, so you can delete the source folder afterwards. The program is about 85 MB, because the tool that reads image contents is built in.
 
 ## Use it from an AI app
 
-In Claude Code, run this from the same folder:
+In Claude Code, this adds it to all your projects:
 
 ```bash
-claude mcp add image-advisor -- "$PWD/image-advisor" mcp
+claude mcp add --scope user image-advisor -- "$(go env GOPATH)/bin/image-advisor" mcp
 ```
 
 Most other apps that support MCP take a configuration like this:
@@ -57,15 +57,17 @@ Then ask for what you need, such as "write a Dockerfile for this project". The m
 
 ### How much context it uses
 
-Very little. There's only one tool, and its description and options are about 2,600 characters, or under 1,000 tokens by our estimate. Some apps also load the description of the answer's format, which adds about 4,300 characters.
+Very little. There's only one tool, and its description and options are about 2,700 characters, or under 1,000 tokens by our estimate. Some apps also load the description of the answer's format, which adds about 4,300 characters.
 
 A typical answer is another 1,700 to 2,400 characters, also under 1,000 tokens. It gives vulnerability counts, not the full list, and names only the ones being used in attacks. So `python:3.13`, with hundreds of vulnerabilities, takes no more room than a clean image.
 
 ## Use it from the command line
 
 ```bash
-./image-advisor recommend --family postgres
+image-advisor recommend --family postgres
 ```
+
+If your terminal can't find it, add Go's `bin` folder to your `PATH`. `go env GOPATH` shows where that is.
 
 Only `--family` is required. The AI app has the same options, written with underscores (`max_size_mb`). There, `use_case` is the required one, and leaving out `family` returns the list of names.
 
@@ -75,7 +77,7 @@ Only `--family` is required. The AI app has the same options, written with under
 | `--version` | newest supported | A version, such as `3.13`. Where a project has long-term support releases, the default is the newest of those |
 | `--variant` | the plain image | A kind of build, such as `jre` for Java or `fpm` for PHP. The answer lists the others |
 | `--arch` | `amd64` | Processor types, separated by commas. The image must support all of them |
-| `--libc` | `any` | `glibc` or `musl`. Choose `glibc` if you use prebuilt binaries that need it |
+| `--libc` | `any` | `glibc` or `musl`. Choose `glibc` if you install prebuilt binaries that have no musl version, such as PyTorch |
 | `--os` | `any` | One distribution, such as `debian` |
 | `--needs-shell` | `unknown` | `yes` removes images that have no shell |
 | `--max-size-mb` | no limit | The largest download you accept |
@@ -112,6 +114,8 @@ The rest get a score out of 100. `--priority` sets how the points are split:
 
 For vulnerabilities, each one adds a penalty: 8 for critical, 3 for high, 1 for medium or unknown, 0.2 for low. One with no fix yet counts for a quarter, and one being used in attacks adds 20. The points are then `60 / (1 + penalty / 50)`, with 45 or 30 in place of 60 for the other priorities. Kernel packages don't count, because containers use the host's kernel.
 
+When the compared images use different Linux distributions, vulnerabilities with no fix yet don't count at all, unless they're being used in attacks. Debian and Ubuntu list them but Alpine mostly doesn't, so counting them would punish the distributions that tell you more. The answer still shows the totals and says when this rule applied.
+
 Images within 3 points of each other are a tie. glibc wins a tie, then the smaller download. If nobody publishes a support date, the image stays in but gets 0 for support and a warning.
 
 ## Where the facts come from
@@ -130,7 +134,7 @@ There's no saved scan and no list of images to maintain. Each request asks these
 
 Docker publishes a list of contents with about three quarters of the images. For the rest, the tool downloads the image and makes the list itself with [Syft](https://github.com/anchore/syft). It only reads the files and never runs the image.
 
-**Speed.** The first answer for a common image takes about 5 to 15 seconds, and repeats take under a second. A large image without a published list can take half a minute or more. If one isn't ready after 50 seconds, the AI app gets an answer without it. Reading continues in the background, so ask again a little later. The command line waits up to 5 minutes.
+**Speed.** The first answer for a common image usually takes 5 to 30 seconds, depending on your connection, and repeats take under a second. AI apps that support progress messages can show how many images have been checked. A large image without a published list can take half a minute or more. If one isn't ready after 50 seconds, the AI app gets an answer without it. Reading continues in the background, so ask again a little later. The command line waits up to 5 minutes.
 
 **Saved answers.** They live in your user cache folder, or in the folder set in `IMAGE_ADVISOR_CACHE`. Anything over 30 days old is deleted.
 
@@ -149,7 +153,7 @@ About a quarter of the shared findings have a different severity, because the tw
 - **Check some images.** OSV has too little data on Oracle Linux, Amazon Linux, Red Hat and Photon, and Debian testing has no release number to look up. That rules out `mysql`, `percona`, `elasticsearch`, `kibana`, `logstash` 9, `amazonlinux`, `oraclelinux`, `photon`, `r-base` and the default `amazoncorretto`, plus the Red Hat builds of `eclipse-temurin` and `swift`.
 - **See everything inside an image.** Software compiled from source, such as the Python interpreter or Redis itself, is often missing from the contents list, and so are its vulnerabilities. The same goes for the libraries bundled with Julia.
 - **Catch the newest PHP problems.** OSV can be slow to link them to packages, which affects images such as `nextcloud`.
-- **Compare Alpine and Debian fairly.** Debian reports vulnerabilities that have no fix yet and Alpine mostly doesn't, so Alpine can look better than it is. You get a warning when the compared images use different distributions.
+- **Compare Alpine and Debian exactly.** Leaving out vulnerabilities with no fix makes the scores fairer, but they're still real. A Debian image can win while it has many of them, so check its total. Nobody can tell you how many Alpine has.
 - **Compare everything at once.** One request looks at up to 12 images, newest version first, and tells you if there were more. Set a version to narrow it down.
 - **Test your app.** Build and test it with the image you get. If that fails, try the next runner-up.
 
