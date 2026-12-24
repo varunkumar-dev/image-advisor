@@ -1,111 +1,159 @@
 # image-advisor
 
-Tells your AI model which container image to use, based on current vulnerability data instead of memory.
+Ask an AI model for a Dockerfile and it picks the base image from memory. It can't know which tags were rebuilt last week, which are out of support, or which picked up a critical vulnerability this morning.
 
-It compares trusted images, removes the ones that do not fit, scores the rest and returns one pick pinned by digest, two runners-up and the evidence. It runs on your computer, with no account, key or hosted service.
+image-advisor fixes that. It's a small program your AI app can call to ask "which image should I use?". It looks up the current facts, compares the options and answers with one image, pinned to an exact build:
 
-**Status:** early. It covers the current [Docker Official Images](https://hub.docker.com/search?badges=official) on `amd64` and `arm64`, except those listed under [Limits](#limits).
+```
+$ ./image-advisor recommend --family python --version 3.13 --libc glibc
+
+Use: python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
+
+IMAGE                               SCORE   SIZE MB   VULNS  FIXABLE     REBUILT  SUPPORTED UNTIL
+python:3.13-slim                     66.6      43.1     108        8  2026-12-19  2029-10-31
+python:3.13                          43.7     414.4     550        8  2026-12-19  2029-10-31
+Rejected python:3.13-alpine: uses musl
+
+Checked 2026-12-24T19:23:14Z. Oldest data used: 2026-12-24T17:42:25Z.
+```
+
+Fixed rules make the choice, not the AI, so the same facts always give the same answer. It runs on your computer and needs no account or API key.
+
+It's an early version. It covers the current [Docker Official Images](https://hub.docker.com/search?badges=official) for `amd64` and `arm64`, with [some exceptions](#what-it-cant-do).
 
 ## Install
 
-You need Go 1.27.5 or newer. Go 1.21 and later fetch it automatically.
+You need Go 1.21 or newer. If yours is older than 1.27.5, Go downloads the right version for you.
+
+```bash
+git clone https://github.com/varunkumar-dev/image-advisor
+```
+
+```bash
+cd image-advisor
+```
 
 ```bash
 go build -o image-advisor .
 ```
 
+The program is about 85 MB, because the tool that reads image contents is built in.
+
 ## Use it from an AI app
 
-Register the program as a local MCP server. In Claude Code:
+In Claude Code, run this from the same folder:
 
 ```bash
-claude mcp add image-advisor -- /full/path/to/image-advisor mcp
+claude mcp add image-advisor -- "$PWD/image-advisor" mcp
 ```
 
-Other apps usually take this configuration:
+Most other apps that support MCP take a configuration like this:
 
 ```json
 {"mcpServers": {"image-advisor": {"command": "/full/path/to/image-advisor", "args": ["mcp"]}}}
 ```
 
-Then ask for something like "write a Dockerfile for this project". The model calls `recommend_image`.
+Then ask for what you need, such as "write a Dockerfile for this project". The model calls a tool named `recommend_image`, fills in the options from your project and uses the image it gets back.
 
 ## Use it from the command line
 
 ```bash
-./image-advisor recommend --family python --version 3.13 --libc glibc
+./image-advisor recommend --family postgres
 ```
 
-Add `--json` for the full answer, or `-h` for every option.
+Only `--family` is required. The AI app has the same options, written with underscores (`max_size_mb`). There, `use_case` is the required one, and leaving out `family` returns the list of names.
 
-Some images come in several kinds. Without `--variant` you get the plain one, and the answer names the others:
+| Option | Default | What it does |
+| --- | --- | --- |
+| `--family` | | The image name, such as `python` or `postgres` |
+| `--version` | newest supported | A version, such as `3.13`. Where a project has long-term support releases, the default is the newest of those |
+| `--variant` | the plain image | A kind of build, such as `jre` for Java or `fpm` for PHP. The answer lists the others |
+| `--arch` | `amd64` | Processor types, separated by commas. The image must support all of them |
+| `--libc` | `any` | `glibc` or `musl`. Choose `glibc` if you use prebuilt binaries that need it |
+| `--os` | `any` | One distribution, such as `debian` |
+| `--needs-shell` | `unknown` | `yes` removes images that have no shell |
+| `--max-size-mb` | no limit | The largest download you accept |
+| `--priority` | `security` | `security`, `balanced` or `size`. See the [score table](#how-it-chooses) |
+| `--max-candidates` | `5` | How many ranked images to show, up to 10 |
+| `--sources` | `official,verified` | Allowed publishers. Every image covered today is official, so this changes nothing yet |
+| `--use-case` | | What the image is for. It's only repeated in the answer |
+| `--offline` | off | Use only what earlier requests saved |
+| `--json` | off | Print the full answer as JSON. Command line only |
 
-```bash
-./image-advisor recommend --family eclipse-temurin --version 25 --variant jre
-```
+The full answer has the pick, two runners-up in case the pick doesn't work for your app, the score for each category, every rejected image with the reason, any warnings, and how old the data is.
 
-## How it decides
+## How it chooses
 
-Filters run first: processor type, version, variant, support end date, libc, distribution, publisher, size and shell. An image with a known-exploited vulnerability that already has a fix is also removed, and so is one built on a distribution release that is out of support.
+First it throws out images that can't be right:
 
-- An image with no published support end date is kept, but scores 0 for support and carries a warning.
-- An image Docker lists as deprecated is never recommended. The answer names the official alternatives.
-- An image whose contents cannot be checked reliably is reported as such, never as clean.
+- They don't match the version, variant, processor, libc, distribution, publisher, size or shell you asked for.
+- The version, or the Linux distribution underneath, is out of support.
+- They contain a vulnerability that attackers are already using and that has a fix.
+- Docker lists them as deprecated. The answer names the official replacements.
+- Their contents can't be checked. The answer says so and never shows them as clean.
 
-The rest get a score out of 100:
+If nothing is left, it tells you which rule removed the most. It never relaxes a rule quietly.
 
-| Category | `security` (default) | `balanced` | `size` |
-| --- | --- | --- | --- |
-| Vulnerabilities | 60 | 45 | 30 |
-| Rebuild age | 10 | 10 | 10 |
-| Support left | 10 | 10 | 10 |
-| Publisher trust | 10 | 10 | 10 |
-| Download size | 10 | 25 | 40 |
+The rest get a score out of 100. `--priority` sets how the points are split:
 
-Images within 3 points of each other count as tied. glibc wins a tie, then the smaller download.
+| Category | Full marks | `security` | `balanced` | `size` |
+| --- | --- | --- | --- | --- |
+| Vulnerabilities | None known | 60 | 45 | 30 |
+| Rebuild age | Rebuilt in the last 14 days; no points at 90 | 10 | 10 | 10 |
+| Support left | 24 months or more | 10 | 10 | 10 |
+| Publisher | Official or verified | 10 | 10 | 10 |
+| Download size | 10 MB or less; no points at 1,000 | 10 | 25 | 40 |
 
-## Where the data comes from
+For vulnerabilities, each one adds a penalty: 8 for critical, 3 for high, 1 for medium or unknown, 0.2 for low. One with no fix yet counts for a quarter, and one being used in attacks adds 20. The points are then `60 / (1 + penalty / 50)`, with 45 or 30 in place of 60 for the other priorities. Kernel packages don't count, because containers use the host's kernel.
 
-Nothing is scanned ahead of time and no image list is kept by hand. Each request looks things up at these public sources:
+Images within 3 points of each other are a tie. glibc wins a tie, then the smaller download. If nobody publishes a support date, the image stays in but gets 0 for support and a warning.
 
-| Question | Source |
-| --- | --- |
-| Which images and versions exist? | [Docker's own list](https://github.com/docker-library/official-images) and deprecation notes |
-| What is inside an image, how big is it, when was it built? | The image registry, using the contents list Docker publishes with most images |
-| How long is it supported? | [endoflife.date](https://endoflife.date) |
-| Which vulnerabilities does it have? | [OSV](https://osv.dev) |
-| Is one being used in attacks? | [CISA's known-exploited list](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) |
+## Where the facts come from
 
-About a quarter of the images have no published contents list. For those, the tool downloads the image and makes the list itself with [Syft](https://github.com/anchore/syft), which is built in. It reads the files and never runs the image.
+There's no saved scan and no list of images to maintain. Each request asks these public sources:
 
-Answers are kept in your user cache folder, or the folder in `IMAGE_ADVISOR_CACHE`. The contents of a digest never change, so they are looked up once. Vulnerabilities are looked up again after an hour. Files over 30 days old are removed.
+| Question | Source | Asked again after |
+| --- | --- | --- |
+| Which images and versions exist? | [Docker's own list](https://github.com/docker-library/official-images) | 1 hour |
+| Is the image deprecated? | [Docker's image documentation](https://github.com/docker-library/docs) | 1 day |
+| Which build does the tag point to now? | Docker Hub | 5 minutes |
+| What's inside it, how big is it, when was it built? | A mirror of Docker Hub run by Google or Amazon, or Docker Hub itself | Never; a build doesn't change |
+| Which vulnerabilities does it have? | [OSV](https://osv.dev), plus Go's vulnerability index for the exact names of Go modules | 1 hour |
+| Are any being used in attacks? | [CISA](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | 1 hour |
+| How long is it supported? | [endoflife.date](https://endoflife.date) | 6 hours |
 
-A first request usually takes 5 to 15 seconds, and a repeat under a second. A large image without a contents list can take a minute or more. An AI app then gets an answer without that image, and the next request finds it ready.
+Docker publishes a list of contents with about three quarters of the images. For the rest, the tool downloads the image and makes the list itself with [Syft](https://github.com/anchore/syft). It only reads the files and never runs the image.
 
-If a source cannot be reached:
+**Speed.** The first answer for a common image takes about 5 to 15 seconds, and repeats take under a second. A large image without a published list can take half a minute or more. If one isn't ready after 50 seconds, the AI app gets an answer without it. Reading continues in the background, so ask again a little later. The command line waits up to 5 minutes.
 
-- The answer uses its last saved data and says how old it is. Over 7 days old, the tool refuses to answer unless you set `offline`.
-- An image that could not be looked up is listed as such. It is never shown as clean.
+**Saved answers.** They live in your user cache folder, or in the folder set in `IMAGE_ADVISOR_CACHE`. Anything over 30 days old is deleted.
 
-`offline` uses only what earlier requests saved.
+**When a source is down.** You get its last saved answer, with a warning that says how old it is. After 7 days the tool refuses to answer unless you use `--offline`. If nothing was saved, it leaves out the images it couldn't check and lists them with the reason, or tells you it can't answer.
 
-## Limits
+**Privacy.** The sources see only the names and versions of public images and the software in them. Nothing about your project is sent, including the use case, and there's no usage tracking.
 
-- OSV has too little data on Oracle Linux, Amazon Linux, Red Hat and Photon. Images built on them are reported as "cannot be checked". This affects `mysql`, `percona`, `elasticsearch`, `kibana`, `logstash`, `amazonlinux`, `oraclelinux`, `photon` and the default `amazoncorretto`, among others.
-- Debian testing and other unreleased distributions cannot be checked either.
-- Programs compiled from source inside an image, such as the Python interpreter, Redis or the libraries bundled with Julia, are often missing from contents lists, so their own vulnerabilities can be missing too.
-- OSV can lag behind on some PHP packages, so recent vulnerabilities in images such as `nextcloud` can be missing.
-- Alpine and Debian report unfixed vulnerabilities differently, so scores across the two are not a fair comparison. The answer warns about this.
-- At most 12 images are compared for one request, newest version first. The answer says when there were more.
-- The tool does not build or test your app. The calling model should do that with the pick.
+## How accurate it is
 
-## Test
+On 24 December 2026 we compared it with a full [Trivy](https://github.com/aquasecurity/trivy) scan of the same builds, using 169 images from across the Official Images. It found 97.6% of the vulnerabilities Trivy did, not counting Debian entries that only have a temporary ID.
+
+About a quarter of the shared findings have a different severity, because the two use different sources. Scores can differ from Trivy-based ones, but every image in a comparison is rated the same way.
+
+## What it can't do
+
+- **Check some images.** OSV has too little data on Oracle Linux, Amazon Linux, Red Hat and Photon, and Debian testing has no release number to look up. That rules out `mysql`, `percona`, `elasticsearch`, `kibana`, `logstash` 9, `amazonlinux`, `oraclelinux`, `photon`, `r-base` and the default `amazoncorretto`, plus the Red Hat builds of `eclipse-temurin` and `swift`.
+- **See everything inside an image.** Software compiled from source, such as the Python interpreter or Redis itself, is often missing from the contents list, and so are its vulnerabilities. The same goes for the libraries bundled with Julia.
+- **Catch the newest PHP problems.** OSV can be slow to link them to packages, which affects images such as `nextcloud`.
+- **Compare Alpine and Debian fairly.** Debian reports vulnerabilities that have no fix yet and Alpine mostly doesn't, so Alpine can look better than it is. You get a warning when the compared images use different distributions.
+- **Compare everything at once.** One request looks at up to 12 images, newest version first, and tells you if there were more. Set a version to narrow it down.
+- **Test your app.** Build and test it with the image you get. If that fails, try the next runner-up.
+
+## Run the tests
 
 ```bash
 go test ./...
 ```
 
-The tests use imitations of the public sources, so they need no network.
+They use stand-ins for the public sources, so they don't need those to be online.
 
 ## Licence
 
