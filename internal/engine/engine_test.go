@@ -2,6 +2,7 @@ package engine
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
@@ -54,20 +55,28 @@ func rejected(res model.Result, image string) string {
 // The numbers are the worked example in the design doc.
 func TestWorkedExample(t *testing.T) {
 	s := load(t)
-	res := run(t, s, model.Request{})
-	if res.Pick == nil || res.Pick.Image != "python:3.13-alpine" || res.Pick.Score != 78.6 {
-		t.Fatalf("pick = %+v", res.Pick)
+	order := func(res model.Result) string {
+		out := ""
+		for _, i := range append([]model.Scored{*res.Pick}, res.RunnersUp...) {
+			out += fmt.Sprintf("%s %v ", strings.TrimPrefix(i.Image, "python:"), i.Score)
+		}
+		return out
 	}
-	if len(res.RunnersUp) != 2 || res.RunnersUp[0].Image != "python:3.13-slim" || res.RunnersUp[0].Score != 67.9 ||
-		res.RunnersUp[1].Image != "python:3.13" || res.RunnersUp[1].Score != 45.6 {
-		t.Fatalf("runners-up = %+v", res.RunnersUp)
+	// Alpine and Debian together: only vulnerabilities with a fix count.
+	res := run(t, s, model.Request{})
+	if got := order(res); got != "3.13-slim 81.5 3.13-alpine 78.6 3.13 66.3 " {
+		t.Fatal(got)
+	}
+	// Debian alone: the ones without a fix count for a quarter.
+	if got := order(run(t, s, model.Request{Libc: "glibc"})); got != "3.13-slim 67.9 3.13 45.6 " {
+		t.Fatal(got)
 	}
 	if got := rejected(res, "python:3.8-slim"); got != "support" {
 		t.Fatalf("3.8-slim rejected by %q", got)
 	}
 	for _, i := range s.Images {
 		if i.Tag == "3.8-slim" {
-			if got := score(i, s, []string{"amd64"}, presets["security"], asOf).Score; got != 23.7 {
+			if got := score(i, s, []string{"amd64"}, presets["security"], unfixedWeight, asOf).Score; got != 23.7 {
 				t.Fatalf("3.8-slim would score %v", got)
 			}
 		}
@@ -223,7 +232,7 @@ func TestUnknownFamilyListsSupported(t *testing.T) {
 
 func TestMaxCandidatesKeepsBest(t *testing.T) {
 	res := run(t, load(t), model.Request{MaxCandidates: 1})
-	if res.Pick.Image != "python:3.13-alpine" || len(res.RunnersUp) != 0 {
+	if res.Pick.Image != "python:3.13-slim" || len(res.RunnersUp) != 0 {
 		t.Fatalf("%+v", res)
 	}
 }
@@ -318,5 +327,37 @@ func TestCandidates(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("version %q: %v, want %v", version, got, want)
 		}
+	}
+}
+
+func TestUnfixedVulnerabilitiesAcrossDistributions(t *testing.T) {
+	debian := small("3.13-slim", func(i *model.Image) {
+		i.Platforms[0].Vulns = []model.Vuln{{ID: "CVE-2026-1", Severity: "CRITICAL"}, {ID: "CVE-2026-2", Severity: "HIGH"}}
+	})
+	full := small("3.13", nil)
+	alpine := small("3.13-alpine", func(i *model.Image) { i.OS, i.Libc = "alpine", "musl" })
+	security := func(s model.Snapshot) float64 {
+		res := run(t, s, model.Request{})
+		for _, i := range append([]model.Scored{*res.Pick}, res.RunnersUp...) {
+			if i.Image == "python:3.13-slim" {
+				if i.Vulns.Total != 2 {
+					t.Errorf("the vulnerabilities are not shown: %+v", i.Vulns)
+				}
+				return i.Breakdown.Security
+			}
+		}
+		t.Fatal("3.13-slim is missing")
+		return 0
+	}
+	if got := security(snap(debian, full)); got != 56.9 { // penalty (8+3)/4
+		t.Errorf("same distribution: %v", got)
+	}
+	if got := security(snap(debian, alpine)); got != 60 {
+		t.Errorf("two distributions: %v", got)
+	}
+	exploited := snap(debian, alpine)
+	exploited.KEV = []string{"CVE-2026-1"}
+	if got := security(exploited); got != 42.9 { // penalty 20
+		t.Errorf("used in attacks: %v", got)
 	}
 }

@@ -3,7 +3,9 @@ package advisor
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -209,5 +211,36 @@ func TestDefaultVersionStaysWhenItCannotBeChecked(t *testing.T) {
 	res, err := advise(two{w.Client(t.TempDir())}).Recommend(ctx, model.Request{Family: "python"})
 	if err != nil || res.Pick != nil || len(res.Rejected) != 3 || reason(res, "python:3.12") != "" || !strings.Contains(res.Message, "cannot be checked") {
 		t.Fatalf("%v %+v", err, res)
+	}
+}
+
+// together answers only once both processor types have been asked for.
+type together struct {
+	*live.Client
+	both *sync.WaitGroup
+}
+
+func (o together) Contents(ctx context.Context, repo, digest, arch string) (live.Contents, error) {
+	o.both.Done()
+	o.both.Wait()
+	return o.Client.Contents(ctx, repo, digest, arch)
+}
+
+func TestProcessorTypesAreReadTogether(t *testing.T) {
+	var both sync.WaitGroup
+	both.Add(4) // two images, two processor types
+	a := advise(together{livetest.New(t).Client(t.TempDir()), &both})
+	var steps []int
+	res, err := a.Recommend(WithProgress(ctx, func(done, total int) {
+		if total != 2 {
+			t.Errorf("total %d", total)
+		}
+		steps = append(steps, done)
+	}), model.Request{Family: "python", Arch: []string{"amd64", "arm64"}})
+	if err != nil || res.Pick == nil || res.Pick.Image != "python:3.13-slim" || res.Pick.Vulns.Total != 1 {
+		t.Fatalf("%v %+v", err, res)
+	}
+	if !slices.Equal(steps, []int{0, 1, 2}) {
+		t.Fatalf("progress %v", steps)
 	}
 }

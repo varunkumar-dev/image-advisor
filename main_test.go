@@ -84,7 +84,10 @@ func TestMCPServerOverStdio(t *testing.T) {
 	ctx := context.Background()
 	cmd := exec.Command(bin, "mcp")
 	cmd.Stderr = os.Stderr
-	s, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+	progress := make(chan string, 20)
+	s, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, &mcp.ClientOptions{
+		ProgressNotificationHandler: func(_ context.Context, r *mcp.ProgressNotificationClientRequest) { progress <- r.Params.Message },
+	}).Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +101,9 @@ func TestMCPServerOverStdio(t *testing.T) {
 	}
 	call := func(args map[string]any) *mcp.CallToolResult {
 		t.Helper()
-		r, err := s.CallTool(ctx, &mcp.CallToolParams{Name: "recommend_image", Arguments: args})
+		p := &mcp.CallToolParams{Name: "recommend_image", Arguments: args}
+		p.SetProgressToken("p")
+		r, err := s.CallTool(ctx, p)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -107,6 +112,14 @@ func TestMCPServerOverStdio(t *testing.T) {
 	res := call(map[string]any{"use_case": "FastAPI service", "family": "python", "libc": "glibc", "offline": true})
 	if res.IsError {
 		t.Fatalf("%+v", res.Content[0])
+	}
+	select {
+	case m := <-progress:
+		if m != "Checked 0 of 3 images" {
+			t.Errorf("progress %q", m)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("no progress was reported")
 	}
 	b, _ := json.Marshal(res.StructuredContent)
 	var r model.Result
