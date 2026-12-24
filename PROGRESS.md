@@ -18,7 +18,13 @@ Scope: phases 1 and 2 of the design doc, for all Docker Official Images, with li
 
 ## Comparison with Trivy
 
-@@RESULTS@@
+On 24 December 2026, live lookups were compared with a full Trivy scan of the same 183 digests, covering every image name.
+
+- 13 images cannot be checked (Oracle, Amazon, Red Hat, Photon, Debian testing), and `haskell:9.10` is on Debian 11, which OSV no longer covers.
+- For the other 169, live lookups found 25,960 of the 26,608 vulnerabilities with permanent IDs, or 97.6%. Trivy also listed 1,475 Debian entries with temporary IDs.
+- Most of the 648 missed are PHP advisories OSV has not linked to packages yet, and 114 are in libraries bundled with Julia.
+- Live lookups also found about 3,500 that Trivy did not, mostly on Ubuntu.
+- 25% of the shared findings have a different severity, because the sources differ.
 
 ## Notes
 
