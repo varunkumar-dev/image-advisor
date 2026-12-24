@@ -93,7 +93,7 @@ If a source cannot be reached:
 
 - OSV has too little data on Oracle Linux, Amazon Linux, Red Hat and Photon. Images built on them are reported as "cannot be checked". This affects `mysql`, `percona`, `elasticsearch`, `kibana`, `logstash`, `amazonlinux`, `oraclelinux`, `photon` and the default `amazoncorretto`, among others.
 - Debian testing and other unreleased distributions cannot be checked either.
-- Programs compiled from source inside an image, such as the Python interpreter or Redis, are often missing from contents lists, so their own vulnerabilities can be missing too.
+- Programs compiled from source inside an image, such as the Python interpreter, Redis or the libraries bundled with Julia, are often missing from contents lists, so their own vulnerabilities can be missing too.
 - OSV can lag behind on some PHP packages, so recent vulnerabilities in images such as `nextcloud` can be missing.
 - Alpine and Debian report unfixed vulnerabilities differently, so scores across the two are not a fair comparison. The answer warns about this.
 - At most 12 images are compared for one request, newest version first. The answer says when there were more.
