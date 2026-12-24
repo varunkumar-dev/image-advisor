@@ -8,7 +8,7 @@ It compares trusted images, removes the ones that do not fit, scores the rest an
 
 ## Install
 
-You need Go 1.25 or newer.
+You need Go 1.27.5 or newer. Go 1.21 and later fetch it automatically.
 
 ```bash
 go build -o image-advisor .
