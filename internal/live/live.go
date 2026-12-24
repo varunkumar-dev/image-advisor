@@ -1,0 +1,387 @@
+// Package live looks everything up at the public sources: which images exist,
+// what is inside them, how long they are supported and what is wrong with them.
+package live
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"path"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/go-containerregistry/pkg/name"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
+
+	"github.com/varunkumar-dev/image-advisor/internal/cache"
+	"github.com/varunkumar-dev/image-advisor/internal/model"
+	"github.com/varunkumar-dev/image-advisor/internal/official"
+	"github.com/varunkumar-dev/image-advisor/internal/osv"
+	"github.com/varunkumar-dev/image-advisor/internal/sbom"
+)
+
+const (
+	maxBody = 64 << 20
+	maxSBOM = 256 << 20
+)
+
+// Client reads the live sources.
+type Client struct {
+	HTTP  *http.Client
+	Cache *cache.Cache
+	OSV   *osv.Client
+
+	LibraryURL, NotesURL, SupportURL, KEVURL, GoURL string
+	// Hub resolves tags. Mirrors hold the same images and are asked for their
+	// contents first, because Docker Hub limits downloads without an account.
+	Hub      string
+	Mirrors  []string
+	Generate func(ctx context.Context, ref string) ([]byte, error)
+}
+
+// New returns a client for the public sources.
+func New(h *http.Client, c *cache.Cache) *Client {
+	return &Client{HTTP: h, Cache: c, OSV: osv.New(h, c), Generate: sbom.Generate,
+		LibraryURL: "https://codeload.github.com/docker-library/official-images/tar.gz/refs/heads/master",
+		NotesURL:   "https://raw.githubusercontent.com/docker-library/docs/master/",
+		SupportURL: "https://endoflife.date/api/v1/products/full",
+		KEVURL:     "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+		GoURL:      "https://storage.googleapis.com/go-vulndb/index/modules.json",
+		Hub:        "index.docker.io/library",
+		Mirrors:    []string{"mirror.gcr.io/library", "public.ecr.aws/docker/library", "index.docker.io/library"}}
+}
+
+// saved keeps the result of fetch as JSON.
+func saved[T any](ctx context.Context, c *cache.Cache, key string, ttl time.Duration, fetch func(context.Context) (T, error)) (T, cache.Info, error) {
+	var out T
+	b, info, err := c.Get(ctx, key, ttl, func(ctx context.Context) ([]byte, error) {
+		v, err := fetch(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(v)
+	})
+	if err != nil {
+		return out, info, err
+	}
+	return out, info, json.Unmarshal(b, &out)
+}
+
+var errNotFound = errors.New("not found")
+
+func (c *Client) get(ctx context.Context, url string) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusNotFound {
+			return nil, errNotFound
+		}
+		return nil, fmt.Errorf("%s: %s", url, resp.Status)
+	}
+	return resp.Body, nil
+}
+
+// Library returns Docker's own description of every Official Image, by name.
+func (c *Client) Library(ctx context.Context) (map[string]string, cache.Info, error) {
+	return saved(ctx, c.Cache, "library", time.Hour, func(ctx context.Context) (map[string]string, error) {
+		body, err := c.get(ctx, c.LibraryURL)
+		if err != nil {
+			return nil, err
+		}
+		defer body.Close()
+		z, err := gzip.NewReader(io.LimitReader(body, maxBody))
+		if err != nil {
+			return nil, err
+		}
+		out := map[string]string{}
+		for r := tar.NewReader(z); ; {
+			h, err := r.Next()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				return nil, err
+			}
+			if p := strings.Split(path.Clean(h.Name), "/"); len(p) == 3 && p[1] == "library" && h.Typeflag == tar.TypeReg {
+				b, err := io.ReadAll(io.LimitReader(r, 4<<20))
+				if err != nil {
+					return nil, err
+				}
+				out[p[2]] = string(b)
+			}
+		}
+		if len(out) == 0 {
+			return nil, errors.New("docker's image list is empty")
+		}
+		return out, nil
+	})
+}
+
+// Notice returns Docker's deprecation notice for an image, or "".
+func (c *Client) Notice(ctx context.Context, family string) (string, cache.Info, error) {
+	return saved(ctx, c.Cache, "notice/"+family, 24*time.Hour, func(ctx context.Context) (string, error) {
+		body, err := c.get(ctx, c.NotesURL+family+"/deprecated.md")
+		if errors.Is(err, errNotFound) {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		defer body.Close()
+		b, err := io.ReadAll(io.LimitReader(body, 1<<20))
+		return string(b), err
+	})
+}
+
+// Support returns the release lines and support dates of every product.
+func (c *Client) Support(ctx context.Context) (map[string][]model.Cycle, cache.Info, error) {
+	return saved(ctx, c.Cache, "support", 6*time.Hour, func(ctx context.Context) (map[string][]model.Cycle, error) {
+		body, err := c.get(ctx, c.SupportURL)
+		if err != nil {
+			return nil, err
+		}
+		defer body.Close()
+		b, err := io.ReadAll(io.LimitReader(body, maxBody))
+		if err != nil {
+			return nil, err
+		}
+		return official.ParseSupport(b)
+	})
+}
+
+// KEV returns CISA's known-exploited CVEs.
+func (c *Client) KEV(ctx context.Context) ([]string, cache.Info, error) {
+	return saved(ctx, c.Cache, "kev", time.Hour, func(ctx context.Context) ([]string, error) {
+		body, err := c.get(ctx, c.KEVURL)
+		if err != nil {
+			return nil, err
+		}
+		defer body.Close()
+		var in struct {
+			Vulnerabilities []struct {
+				ID string `json:"cveID"`
+			} `json:"vulnerabilities"`
+		}
+		if err := json.NewDecoder(io.LimitReader(body, maxBody)).Decode(&in); err != nil {
+			return nil, fmt.Errorf("cisa: %w", err)
+		}
+		if len(in.Vulnerabilities) == 0 {
+			return nil, errors.New("cisa: the list is empty")
+		}
+		out := make([]string, 0, len(in.Vulnerabilities))
+		for _, v := range in.Vulnerabilities {
+			out = append(out, v.ID)
+		}
+		return out, nil
+	})
+}
+
+// Digest returns the digest a tag points to now. It uses a HEAD request, which
+// does not count towards Docker Hub's download limit.
+func (c *Client) Digest(ctx context.Context, repo, tag string) (string, cache.Info, error) {
+	return saved(ctx, c.Cache, "digest/"+repo+":"+tag, 5*time.Minute, func(ctx context.Context) (string, error) {
+		ref, err := name.NewTag(c.Hub + "/" + repo + ":" + tag)
+		if err != nil {
+			return "", err
+		}
+		d, err := remote.Head(ref, remote.WithContext(ctx))
+		if err != nil {
+			return "", err
+		}
+		return d.Digest.String(), nil
+	})
+}
+
+// Contents is one platform of an image and what is inside it.
+type Contents struct {
+	Platform model.Platform
+	sbom.Contents
+}
+
+// Contents describes one platform of an image. It never changes for a digest,
+// so it is looked up once.
+func (c *Client) Contents(ctx context.Context, repo, digest, arch string) (Contents, error) {
+	p, _, err := saved(ctx, c.Cache, "contents/"+repo+"@"+digest+"/"+arch, cache.Forever, func(ctx context.Context) (Contents, error) {
+		var p Contents
+		var err error
+		for _, m := range c.Mirrors {
+			if p, err = c.contents(ctx, m+"/"+repo, digest, arch); err == nil {
+				break
+			}
+		}
+		return p, err
+	})
+	return p, err
+}
+
+func (c *Client) contents(ctx context.Context, repo, digest, arch string) (Contents, error) {
+	p := Contents{Platform: model.Platform{Arch: arch}}
+	ref, err := name.NewDigest(repo + "@" + digest)
+	if err != nil {
+		return p, err
+	}
+	idx, err := remote.Index(ref, remote.WithContext(ctx))
+	if err != nil {
+		return p, err
+	}
+	list, err := idx.IndexManifest()
+	if err != nil {
+		return p, err
+	}
+	var image, record v1.Hash
+	for _, m := range list.Manifests {
+		if m.Platform != nil && m.Platform.OS == "linux" && m.Platform.Architecture == arch {
+			image = m.Digest
+			break
+		}
+	}
+	if image.Hex == "" {
+		return p, fmt.Errorf("no %s build", arch)
+	}
+	for _, m := range list.Manifests {
+		if m.Annotations["vnd.docker.reference.digest"] == image.String() {
+			record = m.Digest
+		}
+	}
+
+	im, err := idx.Image(image)
+	if err != nil {
+		return p, err
+	}
+	mf, err := im.Manifest()
+	if err != nil {
+		return p, err
+	}
+	cfg, err := im.ConfigFile()
+	if err != nil {
+		return p, err
+	}
+	var size int64
+	for _, l := range mf.Layers {
+		size += l.Size
+	}
+	p.Platform.Digest, p.Platform.SizeMB, p.Platform.Created = image.String(), float64(size/1e5)/10, created(cfg)
+
+	var doc []byte
+	if record.Hex != "" {
+		if doc, err = published(idx, record); err != nil {
+			return p, err
+		}
+	}
+	if doc == nil {
+		if doc, err = c.Generate(ctx, repo+"@"+p.Platform.Digest); err != nil {
+			return p, err
+		}
+	}
+	p.Contents, err = sbom.Parse(doc)
+	return p, err
+}
+
+// published returns the contents list Docker attached to an image, or nil.
+func published(idx v1.ImageIndex, record v1.Hash) ([]byte, error) {
+	im, err := idx.Image(record)
+	if err != nil {
+		return nil, err
+	}
+	mf, err := im.Manifest()
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range mf.Layers {
+		if l.Annotations["in-toto.io/predicate-type"] != "https://spdx.dev/Document" {
+			continue
+		}
+		layer, err := im.LayerByDigest(l.Digest)
+		if err != nil {
+			return nil, err
+		}
+		r, err := layer.Compressed()
+		if err != nil {
+			return nil, err
+		}
+		defer r.Close()
+		var doc struct{ Predicate json.RawMessage }
+		if err := json.NewDecoder(io.LimitReader(r, maxSBOM)).Decode(&doc); err != nil {
+			return nil, fmt.Errorf("read contents list: %w", err)
+		}
+		return doc.Predicate, nil
+	}
+	return nil, nil
+}
+
+// created is the build date, or "" when the image hides it behind a fixed one.
+func created(cfg *v1.ConfigFile) string {
+	t := cfg.Created.Time
+	for _, h := range cfg.History {
+		if h.Created.After(t) {
+			t = h.Created.Time
+		}
+	}
+	if t.Year() < 2013 {
+		return ""
+	}
+	return t.UTC().Format("2006-01-02")
+}
+
+// goNames returns the exact spelling of the vulnerable Go modules that have
+// capitals in their name, by lowercase name.
+func (c *Client) goNames(ctx context.Context) (map[string][]string, error) {
+	out, _, err := saved(ctx, c.Cache, "go-names", 24*time.Hour, func(ctx context.Context) (map[string][]string, error) {
+		body, err := c.get(ctx, c.GoURL)
+		if err != nil {
+			return nil, err
+		}
+		defer body.Close()
+		var in []struct{ Path string }
+		if err := json.NewDecoder(io.LimitReader(body, maxBody)).Decode(&in); err != nil {
+			return nil, fmt.Errorf("go index: %w", err)
+		}
+		out := map[string][]string{}
+		for _, m := range in {
+			if l := strings.ToLower(m.Path); l != m.Path {
+				out[l] = append(out[l], m.Path)
+			}
+		}
+		return out, nil
+	})
+	return out, err
+}
+
+// Vulns returns the known vulnerabilities of a contents list. complete is false
+// when not every detail could be read, so that some may be missing or have an
+// unknown severity.
+func (c *Client) Vulns(ctx context.Context, pkgs []model.Package) (found []model.Vuln, complete bool, info cache.Info, err error) {
+	// Contents lists write Go modules in lowercase, but OSV needs their exact
+	// spelling.
+	var goErr error
+	if slices.ContainsFunc(pkgs, func(p model.Package) bool { return p.Ecosystem == "Go" }) {
+		var names map[string][]string
+		names, goErr = c.goNames(ctx)
+		for _, p := range slices.Clone(pkgs) {
+			if p.Ecosystem != "Go" {
+				continue
+			}
+			for _, n := range names[strings.ToLower(p.Name)] {
+				if n != p.Name {
+					pkgs = append(slices.Clip(pkgs), model.Package{Ecosystem: "Go", Name: n, Version: p.Version})
+				}
+			}
+		}
+	}
+	found, complete, info, err = c.OSV.Vulns(ctx, pkgs)
+	return found, complete && goErr == nil, info, err
+}

@@ -1,0 +1,126 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/varunkumar-dev/image-advisor/internal/advisor"
+	"github.com/varunkumar-dev/image-advisor/internal/livetest"
+	"github.com/varunkumar-dev/image-advisor/internal/model"
+)
+
+func cli(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	var b bytes.Buffer
+	err := run(context.Background(), args, &b)
+	return b.String(), err
+}
+
+// seed fills the program's cache from fake sources, so that the tests can use
+// the real program with --offline.
+func seed(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	a := advisor.Advisor{Source: livetest.New(t).Client(dir), Now: time.Now, Timeout: time.Minute}
+	if _, err := a.Recommend(context.Background(), model.Request{Family: "python"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("IMAGE_ADVISOR_CACHE", dir)
+}
+
+func TestCLI(t *testing.T) {
+	seed(t)
+	args := []string{"recommend", "--family", "python", "--offline"}
+	out, err := cli(t, append(args, "--json")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r model.Result
+	if err := json.Unmarshal([]byte(out), &r); err != nil || !strings.HasPrefix(r.Pick.Pinned, "python:3.13-alpine@sha256:") {
+		t.Fatalf("%v %+v", err, r.Pick)
+	}
+	// Finish line: the same input and data give identical output.
+	timed := regexp.MustCompile(`"checked_at": "[^"]*"|Checked \S+`)
+	for _, extra := range []string{"--json=true", "--json=false"} {
+		first, _ := cli(t, append(args, extra)...)
+		for range 10 {
+			if again, _ := cli(t, append(args, extra)...); timed.ReplaceAllString(again, "") != timed.ReplaceAllString(first, "") {
+				t.Fatalf("output changed:\n%s\n%s", first, again)
+			}
+		}
+		if !strings.Contains(first, "python:3.13-slim") || !strings.Contains(first, "debian forky") {
+			t.Fatalf("incomplete answer:\n%s", first)
+		}
+	}
+}
+
+func TestCLIErrors(t *testing.T) {
+	seed(t)
+	for _, args := range [][]string{{"nope"}, {"recommend", "--offline"}, {"recommend", "--family", "cobol", "--offline"}, {"recommend", "--family", "python", "extra"}, {"scan"}} {
+		if _, err := cli(t, args...); err == nil {
+			t.Errorf("%v: no error", args)
+		}
+	}
+}
+
+// Finish line: the MCP server returns a pinned image when called by a test
+// client. It runs the real program over stdio, as an AI app would.
+func TestMCPServerOverStdio(t *testing.T) {
+	seed(t)
+	bin := filepath.Join(t.TempDir(), "image-advisor")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	ctx := context.Background()
+	cmd := exec.Command(bin, "mcp")
+	cmd.Stderr = os.Stderr
+	s, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if !strings.Contains(s.InitializeResult().Instructions, "recommend_image") {
+		t.Error("the server gives no instructions")
+	}
+	tools, err := s.ListTools(ctx, nil)
+	if err != nil || len(tools.Tools) != 1 || tools.Tools[0].Name != "recommend_image" {
+		t.Fatalf("%v %+v", err, tools)
+	}
+	call := func(args map[string]any) *mcp.CallToolResult {
+		t.Helper()
+		r, err := s.CallTool(ctx, &mcp.CallToolParams{Name: "recommend_image", Arguments: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	res := call(map[string]any{"use_case": "FastAPI service", "family": "python", "libc": "glibc", "offline": true})
+	if res.IsError {
+		t.Fatalf("%+v", res.Content[0])
+	}
+	b, _ := json.Marshal(res.StructuredContent)
+	var r model.Result
+	if err := json.Unmarshal(b, &r); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(r.Pick.Pinned, "python:3.13-slim@sha256:") || r.UseCase != "FastAPI service" {
+		t.Fatalf("pick %+v", r.Pick)
+	}
+	if text := res.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, r.Pick.Pinned) {
+		t.Fatal("text answer has no pinned image")
+	}
+	bad := call(map[string]any{"use_case": "x", "offline": true})
+	if !bad.IsError || !strings.Contains(bad.Content[0].(*mcp.TextContent).Text, "python") {
+		t.Fatalf("a missing family should list the supported ones: %+v", bad)
+	}
+}

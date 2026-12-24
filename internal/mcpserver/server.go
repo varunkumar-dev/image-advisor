@@ -1,0 +1,56 @@
+// Package mcpserver exposes the advisor as an MCP tool.
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/varunkumar-dev/image-advisor/internal/advisor"
+	"github.com/varunkumar-dev/image-advisor/internal/model"
+)
+
+const instructions = `Call recommend_image before writing or changing a FROM line in a Dockerfile, or an image in a compose file or Kubernetes manifest. Do not pick images from memory: tags, support dates and vulnerabilities change daily. Read the project first and pass what it needs. Then use the pinned image from the answer, build the application and run its tests. If they fail because of the image, try the next runner-up.`
+
+// Input is the tool's arguments.
+type Input struct {
+	UseCase       string   `json:"use_case" jsonschema:"what the image is for, in plain words; repeated back in the answer and never sent anywhere"`
+	Family        string   `json:"family,omitempty" jsonschema:"Docker Official Image name, such as python, postgres or nginx; for Java use eclipse-temurin; if unsure leave it out and the answer lists all names"`
+	Version       string   `json:"version,omitempty" jsonschema:"runtime version such as 3.13; leave it out for the newest supported version"`
+	Variant       string   `json:"variant,omitempty" jsonschema:"kind of build, such as jre for running Java, fpm for PHP-FPM or management for RabbitMQ; leave it out for the default; the answer lists the others in other_variants"`
+	Arch          []string `json:"arch,omitempty" jsonschema:"processor types the image must support, such as amd64 or arm64; default amd64"`
+	Libc          string   `json:"libc,omitempty" jsonschema:"glibc, musl or any (default); choose glibc if the project has prebuilt binaries that need it"`
+	OS            string   `json:"os,omitempty" jsonschema:"limit to one distribution, such as debian or alpine; default any"`
+	NeedsShell    string   `json:"needs_shell,omitempty" jsonschema:"yes if start scripts need a shell, no, or unknown (default)"`
+	Sources       []string `json:"sources,omitempty" jsonschema:"allowed publishers: official, verified, community; default official and verified"`
+	MaxCandidates int      `json:"max_candidates,omitempty" jsonschema:"how many images to compare, 1 to 10; default 5"`
+	MaxSizeMB     float64  `json:"max_size_mb,omitempty" jsonschema:"largest compressed download in MB; default no limit"`
+	Priority      string   `json:"priority,omitempty" jsonschema:"security (default), balanced or size"`
+	Offline       bool     `json:"offline,omitempty" jsonschema:"use only what earlier requests saved, without the network"`
+}
+
+// New returns the MCP server.
+func New(a *advisor.Advisor, version string) *mcp.Server {
+	s := mcp.NewServer(&mcp.Implementation{Name: "image-advisor", Version: version}, &mcp.ServerOptions{Instructions: instructions})
+	open := true
+	mcp.AddTool(s, &mcp.Tool{
+		Name:  "recommend_image",
+		Title: "Recommend a container image",
+		Description: "Recommends one container image, pinned by digest, with two runners-up and the evidence: vulnerabilities, size, rebuild date and support end date. " +
+			"Use it whenever a base image or service image is needed. Covers the current Docker Official Images, such as python, node, eclipse-temurin, golang, postgres, redis, nginx and ubuntu. " +
+			"Everything is looked up live, so a first answer can take several seconds.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &open},
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in Input) (*mcp.CallToolResult, model.Result, error) {
+		res, err := a.Recommend(ctx, model.Request(in))
+		if err != nil {
+			return nil, model.Result{}, err
+		}
+		b, err := json.Marshal(res)
+		if err != nil {
+			return nil, model.Result{}, err
+		}
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}}, res, nil
+	})
+	return s
+}
