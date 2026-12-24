@@ -1,32 +1,26 @@
 # Progress
 
-Scope: phases 1 and 2 of the design doc, for all Docker Official Images, with live lookups instead of saved scans.
+Where the build stands against the design doc.
 
-## Finish line
-- [x] The ranking rules reproduce the Python example from the design doc: 78.6, 67.9, 45.6 and 23.7
-- [x] The same input and data give identical output
-- [x] The MCP server returns a pinned image when called by a test client
-- [x] All tests pass
+## Done
 
-## Live lookups
-- [x] 1. Disk cache that also stands in for unreachable sources
-- [x] 2. Images, versions, deprecations and support dates read from Docker and endoflife.date
-- [x] 3. Contents from Docker's published lists, or made with Syft
-- [x] 4. Vulnerabilities from OSV, with a control question that detects releases OSV has no data for
-- [x] 5. Saved scan data, the scan job code and the Trivy dependency removed
-- [x] 6. Compared with a full Trivy scan of the same digests
+- **Core engine and command line.** The rules reproduce the doc's Python example (78.6, 67.9, 45.6 and 23.7), and the same data always gives the same answer.
+- **MCP server.** A test client gets a pinned image from the real program.
+- **Live lookups** for all Docker Official Images. They replaced the saved scans.
+
+## Not done
+
+- Try the server in two real AI apps. This is the last test for phase 2.
+- Skill file, ready-made downloads and a contribution guide (phase 4).
+- Benchmark and public release (phase 5).
+- Confirm the `balanced` and `size` weights. The design doc doesn't set them, so the current ones are a first proposal.
 
 ## Comparison with Trivy
 
-On 24 December 2026, live lookups were compared with a full Trivy scan of the same 183 digests, covering every image name.
+On 24 December 2026 we compared live lookups with a full Trivy scan of the same 183 builds, covering every image name.
 
-- 13 images cannot be checked (Oracle, Amazon, Red Hat, Photon, Debian testing), and `haskell:9.10` is on Debian 11, which OSV no longer covers.
-- For the other 169, live lookups found 25,960 of the 26,608 vulnerabilities with permanent IDs, or 97.6%. Trivy also listed 1,475 Debian entries with temporary IDs.
-- Most of the 648 missed are PHP advisories OSV has not linked to packages yet, and 114 are in libraries bundled with Julia.
-- Live lookups also found about 3,500 that Trivy did not, mostly on Ubuntu.
+- 14 couldn't be compared. 13 are built on distributions we can't check, and `haskell:9.10` uses Debian 11, which OSV no longer covers.
+- In the other 169, live lookups found 25,960 of the 26,608 vulnerabilities with permanent IDs, which is 97.6%. Trivy also listed 1,475 Debian entries with temporary IDs.
+- Of the 648 missed, 114 are in libraries bundled with Julia. Most of the rest are PHP problems that OSV hasn't linked to packages yet.
+- Live lookups also found about 3,500 that Trivy didn't, mostly on Ubuntu.
 - 25% of the shared findings have a different severity, because the sources differ.
-
-## Notes
-
-- The doc does not set weights for the `balanced` and `size` presets. The values in the README are a first proposal.
-- Not done: trying the server in two real AI apps (phase 2 exit test).
