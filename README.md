@@ -114,6 +114,8 @@ The rest get a score out of 100. `--priority` sets how the points are split:
 
 For vulnerabilities, each one adds a penalty: 8 for critical, 3 for high, 1 for medium or unknown, 0.2 for low. One with no fix yet counts for a quarter, and one being used in attacks adds 20. The points are then `60 / (1 + penalty / 50)`, with 45 or 30 in place of 60 for the other priorities. Kernel packages don't count, because containers use the host's kernel.
 
+When the compared images use different Linux distributions, vulnerabilities with no fix yet don't count at all, unless they're being used in attacks. Debian and Ubuntu list them but Alpine mostly doesn't, so counting them would punish the distributions that tell you more. The answer still shows the totals and says when this rule applied.
+
 Images within 3 points of each other are a tie. glibc wins a tie, then the smaller download. If nobody publishes a support date, the image stays in but gets 0 for support and a warning.
 
 ## Where the facts come from
@@ -151,7 +153,7 @@ About a quarter of the shared findings have a different severity, because the tw
 - **Check some images.** OSV has too little data on Oracle Linux, Amazon Linux, Red Hat and Photon, and Debian testing has no release number to look up. That rules out `mysql`, `percona`, `elasticsearch`, `kibana`, `logstash` 9, `amazonlinux`, `oraclelinux`, `photon`, `r-base` and the default `amazoncorretto`, plus the Red Hat builds of `eclipse-temurin` and `swift`.
 - **See everything inside an image.** Software compiled from source, such as the Python interpreter or Redis itself, is often missing from the contents list, and so are its vulnerabilities. The same goes for the libraries bundled with Julia.
 - **Catch the newest PHP problems.** OSV can be slow to link them to packages, which affects images such as `nextcloud`.
-- **Compare Alpine and Debian fairly.** Debian reports vulnerabilities that have no fix yet and Alpine mostly doesn't, so Alpine can look better than it is. You get a warning when the compared images use different distributions.
+- **Compare Alpine and Debian exactly.** Leaving out vulnerabilities with no fix makes the scores fairer, but they're still real. A Debian image can win while it has many of them, so check its total. Nobody can tell you how many Alpine has.
 - **Compare everything at once.** One request looks at up to 12 images, newest version first, and tells you if there were more. Set a version to narrow it down.
 - **Test your app.** Build and test it with the image you get. If that fails, try the next runner-up.
 
