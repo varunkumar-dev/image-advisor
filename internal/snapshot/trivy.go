@@ -166,7 +166,9 @@ func ecosystem(os, version string) (string, error) {
 	case "scratch", "redhat", "oracle", "amazon":
 		return "", nil
 	case "debian":
-		if major != "" {
+		// Testing and unstable call themselves "forky/sid". Trivy has no data for
+		// them and reports no vulnerabilities at all.
+		if _, err := strconv.Atoi(major); err == nil {
 			return "Debian:" + major, nil
 		}
 	case "rocky":
