@@ -4,6 +4,7 @@ package sbom
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -33,6 +34,8 @@ func Parse(b []byte) (Contents, error) {
 	var doc struct {
 		Packages []struct {
 			ID           string `json:"SPDXID"`
+			Supplier     string `json:"supplier"`
+			Originator   string `json:"originator"`
 			ExternalRefs []struct {
 				ReferenceType    string `json:"referenceType"`
 				ReferenceLocator string `json:"referenceLocator"`
@@ -58,7 +61,9 @@ func Parse(b []byte) (Contents, error) {
 			switch {
 			case u.Type == "deb" || u.Type == "apk" || u.Type == "rpm":
 				system[p.ID+r.ReferenceLocator] = u
-				systemIDs[p.ID] = true
+				// A vendor can ship its own package, which the distribution does
+				// not look after.
+				systemIDs[p.ID] = byDistribution.MatchString(p.Supplier + p.Originator)
 				if out.OS == "" {
 					out.OS, out.OSVersion = distribution(u)
 				}
@@ -114,13 +119,15 @@ func Parse(b []byte) (Contents, error) {
 	return out, nil
 }
 
+var byDistribution = regexp.MustCompile(`(?i)debian\.org|ubuntu\.com|alpinelinux\.org|rocky|almalinux`)
+
 type relationship struct {
 	From string `json:"spdxElementId"`
 	Type string `json:"relationshipType"`
 	To   string `json:"relatedSpdxElement"`
 }
 
-// ownedBySystem finds the software that a distribution package installed, such
+// ownedBySystem finds the software that the distribution's own packages installed, such
 // as the Go program in Ubuntu's gosu package. The distribution fixes it without
 // changing its version number, so only the distribution's own data counts.
 func ownedBySystem(rels []relationship, system map[string]bool) map[string]bool {
