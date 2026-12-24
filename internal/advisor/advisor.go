@@ -1,4 +1,4 @@
-// Package advisor joins the saved scan, the live checks and the engine.
+// Package advisor looks up the images that fit a request and ranks them.
 package advisor
 
 import (
@@ -6,206 +6,306 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/varunkumar-dev/image-advisor/internal/cache"
 	"github.com/varunkumar-dev/image-advisor/internal/engine"
+	"github.com/varunkumar-dev/image-advisor/internal/live"
 	"github.com/varunkumar-dev/image-advisor/internal/model"
-	"github.com/varunkumar-dev/image-advisor/internal/store"
+	"github.com/varunkumar-dev/image-advisor/internal/official"
+	"github.com/varunkumar-dev/image-advisor/internal/osv"
 )
 
 const (
-	warnAge     = 48 * time.Hour
-	refuseAge   = 7 * 24 * time.Hour
-	liveTimeout = 10 * time.Second
+	refuseAge  = 7 * 24 * time.Hour
+	maxLookups = 12 // images looked inside for one request
 )
 
-// Live is what the advisor asks the network for.
-type Live interface {
-	Digest(ctx context.Context, ref string) (string, error)
-	KEV(ctx context.Context) ([]string, error)
-	NewVulns(ctx context.Context, p model.Platform) ([]model.Vuln, error)
+// Source is what the advisor asks the network for.
+type Source interface {
+	Library(ctx context.Context) (map[string]string, cache.Info, error)
+	Notice(ctx context.Context, family string) (string, cache.Info, error)
+	Support(ctx context.Context) (map[string][]model.Cycle, cache.Info, error)
+	KEV(ctx context.Context) ([]string, cache.Info, error)
+	Digest(ctx context.Context, repo, tag string) (string, cache.Info, error)
+	Contents(ctx context.Context, repo, digest, arch string) (live.Contents, error)
+	Vulns(ctx context.Context, pkgs []model.Package) (found []model.Vuln, complete bool, info cache.Info, err error)
 }
 
 // Advisor answers requests.
 type Advisor struct {
-	Data store.Store
-	Live Live
-	Now  func() time.Time
+	Source  Source
+	Now     func() time.Time
+	Timeout time.Duration // for one request; slow lookups carry on after it
 }
 
-// ErrStale means the saved scan is too old to give advice from.
-var ErrStale = errors.New("the saved scan is more than 7 days old; update image-advisor or its scan data, or set offline to use it anyway")
+// ErrStale means that a source is unreachable and its last answer is too old.
+var ErrStale = errors.New("a source cannot be reached and the saved data is more than 7 days old; check the network, or set offline to use it anyway")
+
+// Docker's image names for the distributions, to look up their support dates.
+var distributions = map[string]string{"debian": "debian", "alpine": "alpine", "ubuntu": "ubuntu", "rocky": "rockylinux", "almalinux": "almalinux"}
+
+// evidence keeps track of which sources were used and how old their data is.
+type evidence struct {
+	mu     sync.Mutex
+	oldest time.Time
+	stale  map[string]time.Time
+	used   map[string]bool
+}
+
+func (e *evidence) add(source string, i cache.Info) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.used[source] = true
+	if e.oldest.IsZero() || i.At.Before(e.oldest) {
+		e.oldest = i.At
+	}
+	if t, ok := e.stale[source]; i.Stale && (!ok || i.At.Before(t)) {
+		e.stale[source] = i.At
+	}
+}
 
 // Recommend answers one request.
-func (a Advisor) Recommend(ctx context.Context, req model.Request) (model.Result, error) {
+func (a *Advisor) Recommend(ctx context.Context, req model.Request) (model.Result, error) {
 	r, err := engine.Normalize(req)
 	if err != nil {
 		return model.Result{}, err
 	}
-	data, err := a.Data.Family(ctx, r.Family)
-	if errors.Is(err, store.ErrUnknown) {
-		if r.Family == "" {
-			return model.Result{}, fmt.Errorf("family is missing; choose one of: %s", strings.Join(a.Data.Names(), ", "))
-		}
-		return model.Result{}, fmt.Errorf("%q is not a Docker Official Image this tool knows; choose one of: %s", r.Family, strings.Join(a.Data.Names(), ", "))
-	}
-	if err != nil {
-		return model.Result{}, err
-	}
-	scanned, err := time.Parse(time.RFC3339, data.GeneratedAt)
-	if err != nil {
-		return model.Result{}, fmt.Errorf("scan data has no valid date: %w", err)
+	ctx, cancel := context.WithTimeout(ctx, a.Timeout)
+	defer cancel()
+	if r.Offline {
+		ctx = cache.Offline(ctx)
 	}
 	now := a.Now().UTC()
 	asOf := now.Truncate(24 * time.Hour)
-	age := now.Sub(scanned)
-	if age > refuseAge && !r.Offline {
-		return model.Result{}, ErrStale
-	}
+	ev := &evidence{stale: map[string]time.Time{}, used: map[string]bool{}}
 
-	res, err := engine.Recommend(data, r, asOf, nil)
+	s, support, err := a.describe(ctx, r.Family, asOf, ev)
+	if err != nil {
+		return model.Result{}, err
+	}
+	s.CheckedAt = now.Format(time.RFC3339)
+	var notes []string
+	if s.KEV == nil {
+		notes = append(notes, "CISA's known-exploited list could not be read, so images with such vulnerabilities were not removed.")
+	}
+	if !s.Families[r.Family].Deprecated {
+		notes = append(notes, a.lookInside(ctx, &s, r, support, asOf, ev)...)
+	}
+	res, err := engine.Recommend(s, r, asOf)
 	if err != nil {
 		return res, err
 	}
-	var notes, checked []string
-	if res.Pick == nil {
-		return res, nil
+	// Every other version and variant would be listed here; other_variants and
+	// the message already cover them.
+	res.Rejected = slices.DeleteFunc(res.Rejected, func(x model.Rejected) bool { return x.Filter == "version" || x.Filter == "variant" })
+
+	for _, source := range sorted(ev.stale) {
+		at := ev.stale[source]
+		if r.Offline {
+			continue
+		}
+		if now.Sub(at) > refuseAge {
+			return model.Result{}, ErrStale
+		}
+		notes = append(notes, fmt.Sprintf("%s could not be reached, so its data from %s was used. Newer builds or vulnerabilities may be missing.", source, at.UTC().Format("2006-01-02 15:04 UTC")))
 	}
 	if r.Offline {
-		notes = append(notes, fmt.Sprintf("Offline: only saved data was used, scanned at %s.", data.GeneratedAt))
-	} else {
-		if res, notes, checked, err = a.withLive(ctx, data, r, asOf, res); err != nil {
-			return res, err
-		}
-	}
-	if age > warnAge {
-		notes = append([]string{fmt.Sprintf("The saved scan is %d days old, so details may be out of date.", int(age.Hours()/24))}, notes...)
+		notes = append(notes, "Offline: only saved data was used. The oldest is from "+ev.oldest.UTC().Format("2006-01-02 15:04 UTC")+".")
 	}
 	res.Warnings = append(notes, res.Warnings...)
 	if res.Warnings == nil {
 		res.Warnings = []string{}
 	}
-	res.Freshness.LiveChecked = append(res.Freshness.LiveChecked, checked...)
+	res.Freshness.OldestData = ev.oldest.UTC().Format(time.RFC3339)
+	res.Freshness.Sources = sorted(ev.used)
 	return res, nil
 }
 
-// withLive repeats the ranking with live data. New findings can bring in an
-// image that was not checked yet, so it continues until every compared image is.
-func (a Advisor) withLive(ctx context.Context, data model.Snapshot, r model.Request, asOf time.Time, res model.Result) (model.Result, []string, []string, error) {
-	ctx, cancel := context.WithTimeout(ctx, liveTimeout)
-	defer cancel()
-	var (
-		extra   = map[string][]model.Vuln{}
-		digests = map[string]string{}
-		done    = map[string]bool{}
-		failed  = map[string]bool{}
-		mu      sync.Mutex
-		kevOK   bool
-		wg      sync.WaitGroup
-	)
-	images := map[string]model.Image{}
-	for _, i := range data.Images {
-		images[i.Ref()] = i
+func sorted[T any](m map[string]T) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
 	}
-	fail := func(source string) { mu.Lock(); failed[source] = true; mu.Unlock() }
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		kev, err := a.Live.KEV(ctx)
-		if err != nil {
-			fail("cisa")
-			return
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		kevOK = true
-		data.KEV = append(slices.Clone(data.KEV), kev...)
-	}()
-
-	for {
-		for _, ref := range compared(res) {
-			if done[ref] {
-				continue
-			}
-			done[ref] = true
-			img := images[ref]
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				d, err := a.Live.Digest(ctx, ref)
-				if err != nil {
-					fail("registry")
-					return
-				}
-				mu.Lock()
-				digests[ref] = d
-				mu.Unlock()
-			}()
-			for _, p := range img.Platforms {
-				if !slices.Contains(r.Arch, p.Arch) || (!img.OSLive && len(p.Packages) == 0) {
-					continue
-				}
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					v, err := a.Live.NewVulns(ctx, p)
-					if err != nil {
-						fail("osv")
-					}
-					mu.Lock()
-					extra[engine.Key(ref, p.Arch)] = v
-					mu.Unlock()
-				}()
-			}
-		}
-		wg.Wait()
-		var err error
-		if res, err = engine.Recommend(data, r, asOf, extra); err != nil {
-			return res, nil, nil, err
-		}
-		if !slices.ContainsFunc(compared(res), func(ref string) bool { return !done[ref] }) {
-			break
-		}
-	}
-
-	checked, notes := []string{}, []string{}
-	since := " Saved data from " + data.GeneratedAt + " was used."
-	if len(done) > 0 && !failed["registry"] {
-		checked = append(checked, "registry")
-	} else if failed["registry"] {
-		notes = append(notes, "The image registry could not be checked for every image, so a newer build may exist."+since)
-	}
-	if len(done) > 0 && !failed["osv"] {
-		checked = append(checked, "osv")
-	} else if failed["osv"] {
-		notes = append(notes, "OSV could not be fully checked, so newly published vulnerabilities may be missing or have unknown severity."+since)
-	}
-	if kevOK {
-		checked = append(checked, "cisa-kev")
-	} else {
-		notes = append(notes, "CISA's known-exploited list could not be checked."+since)
-	}
-	for _, ref := range compared(res) {
-		if i := images[ref]; !i.OSLive {
-			notes = append(notes, fmt.Sprintf("OSV does not cover %s packages, so %s shows only the ones known when it was scanned.", i.OS, ref))
-		}
-		if d := digests[ref]; d != "" && d != images[ref].Digest {
-			notes = append(notes, fmt.Sprintf("%s has a newer build that is not scanned yet. The answer uses the last scanned one.", ref))
-		}
-	}
-	return res, notes, checked, nil
+	sort.Strings(out)
+	return out
 }
 
-func compared(r model.Result) []string {
-	if r.Pick == nil {
-		return nil
+// describe finds which images a family has now, without looking inside them.
+func (a *Advisor) describe(ctx context.Context, family string, asOf time.Time, ev *evidence) (model.Snapshot, map[string][]model.Cycle, error) {
+	var (
+		s       = model.Snapshot{Families: map[string]model.Family{}, Images: []model.Image{}}
+		library map[string]string
+		support map[string][]model.Cycle
+		notice  string
+		wg      sync.WaitGroup
+		errs    = make([]error, 4)
+	)
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		var i cache.Info
+		if library, i, errs[0] = a.Source.Library(ctx); errs[0] == nil {
+			ev.add("Docker's image list", i)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		var i cache.Info
+		if support, i, errs[1] = a.Source.Support(ctx); errs[1] == nil {
+			ev.add("endoflife.date", i)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		var i cache.Info
+		if s.KEV, i, errs[2] = a.Source.KEV(ctx); errs[2] == nil {
+			ev.add("CISA's known-exploited list", i)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if family == "" {
+			return
+		}
+		var i cache.Info
+		if notice, i, errs[3] = a.Source.Notice(ctx, family); errs[3] == nil {
+			ev.add("Docker's deprecation notices", i)
+		}
+	}()
+	wg.Wait()
+	if errs[0] != nil {
+		return s, nil, fmt.Errorf("Docker's image list cannot be read: %w", errs[0])
 	}
-	out := []string{r.Pick.Image}
-	for _, s := range slices.Concat(r.RunnersUp, r.OtherCompared) {
-		out = append(out, s.Image)
+	text, ok := library[family]
+	switch {
+	case family == "":
+		return s, nil, fmt.Errorf("family is missing; choose one of: %s", strings.Join(sorted(library), ", "))
+	case !ok:
+		return s, nil, fmt.Errorf("%q is not a Docker Official Image; choose one of: %s", family, strings.Join(sorted(library), ", "))
 	}
-	return out
+	if err := errors.Join(errs[1], errs[3]); err != nil {
+		return s, nil, fmt.Errorf("not every source could be read, so there is no recommendation: %w", err)
+	}
+
+	names := map[string]bool{}
+	for n := range library {
+		names[n] = true
+	}
+	f := model.Family{Repo: family}
+	if f.Deprecated, f.Alternatives = official.Deprecation(notice, names); !f.Deprecated {
+		s.Images, f.Cycles, f.DefaultVariant = official.Select(family, official.Parse(text), support[family], asOf.Format("2006-01-02"))
+	}
+	s.Families[family] = f
+	return s, support, nil
+}
+
+// lookInside fills in the images that could be recommended. An image that
+// cannot be checked is listed as unsupported.
+func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Request, support map[string][]model.Cycle, asOf time.Time, ev *evidence) []string {
+	var notes []string
+	todo := engine.Candidates(*s, r, asOf)
+	if len(todo) > maxLookups {
+		notes = append(notes, fmt.Sprintf("%d images fit the request; the first %d were compared, newest version first. Set version to narrow it down.", len(todo), maxLookups))
+		skipped := map[string]bool{}
+		for _, i := range todo[maxLookups:] {
+			skipped[i.Tag] = true
+		}
+		s.Images = slices.DeleteFunc(s.Images, func(i model.Image) bool { return skipped[i.Tag] })
+		todo = todo[:maxLookups]
+	}
+
+	type outcome struct {
+		problem  string
+		err      error
+		complete bool
+	}
+	results := make([]outcome, len(todo))
+	var wg sync.WaitGroup
+	for n := range todo {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			o := &results[n]
+			o.problem, o.complete, o.err = a.fill(ctx, &todo[n], r.Arch, support, asOf, ev)
+		}()
+	}
+	wg.Wait()
+
+	incomplete, failed := false, 0
+	for n, img := range todo {
+		at := slices.IndexFunc(s.Images, func(i model.Image) bool { return i.Tag == img.Tag })
+		o := results[n]
+		switch {
+		case o.err != nil && ctx.Err() != nil:
+			o.problem = "it is large and still being read; ask again in a minute"
+			failed++
+		case o.err != nil:
+			o.problem = "it could not be looked up: " + firstLine(o.err)
+			failed++
+		case o.problem == "":
+			s.Images[at] = img
+			incomplete = incomplete || !o.complete
+			continue
+		}
+		s.Unsupported = append(s.Unsupported, model.Unsupported{Family: r.Family, Image: img.Ref(), Reason: o.problem})
+		s.Images = slices.Delete(s.Images, at, at+1)
+	}
+	if failed > 0 {
+		notes = append(notes, fmt.Sprintf("%d of %d images could not be looked up and were left out; see rejected.", failed, len(todo)))
+	}
+	if incomplete {
+		notes = append(notes, "OSV did not return the details of every vulnerability, so some have unknown severity.")
+	}
+	return notes
+}
+
+func firstLine(err error) string {
+	line, _, _ := strings.Cut(err.Error(), "\n")
+	if len(line) > 200 {
+		line = line[:200]
+	}
+	return line
+}
+
+// fill looks up the digest, the contents and the vulnerabilities of an image.
+func (a *Advisor) fill(ctx context.Context, img *model.Image, archs []string, support map[string][]model.Cycle, asOf time.Time, ev *evidence) (problem string, complete bool, err error) {
+	digest, info, err := a.Source.Digest(ctx, img.Repo, img.Tag)
+	if err != nil {
+		return "", false, err
+	}
+	ev.add("The image registry", info)
+	img.Digest = digest
+	img.Platforms = slices.Clone(img.Platforms)
+	complete = true
+	for n, p := range img.Platforms {
+		if !slices.Contains(archs, p.Arch) {
+			continue
+		}
+		c, err := a.Source.Contents(ctx, img.Repo, digest, p.Arch)
+		if err != nil {
+			return "", false, err
+		}
+		if c.Problem != "" {
+			return c.Problem, false, nil
+		}
+		found, all, info, err := a.Source.Vulns(ctx, c.Packages)
+		if errors.Is(err, osv.ErrNoData) {
+			return err.Error(), false, nil
+		}
+		if err != nil {
+			return "", false, fmt.Errorf("vulnerabilities: %w", err)
+		}
+		ev.add("OSV", info)
+		complete = complete && all
+		c.Platform.Vulns = found
+		img.Platforms[n] = c.Platform
+		img.OS, img.OSVersion, img.Libc, img.HasShell = c.OS, c.OSVersion, c.Libc, c.HasShell
+	}
+	line := official.Line(img.OSVersion, support[distributions[img.OS]])
+	img.OSEnded = line.Over(asOf.Format("2006-01-02"))
+	return "", complete, nil
 }

@@ -3,127 +3,187 @@ package advisor
 import (
 	"context"
 	"errors"
-	"os"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/varunkumar-dev/image-advisor/internal/cache"
+	"github.com/varunkumar-dev/image-advisor/internal/live"
+	"github.com/varunkumar-dev/image-advisor/internal/livetest"
 	"github.com/varunkumar-dev/image-advisor/internal/model"
-	"github.com/varunkumar-dev/image-advisor/internal/snapshot"
-	"github.com/varunkumar-dev/image-advisor/internal/store"
 )
 
-type fake struct {
-	kev    []string
-	kevErr error
-	digest map[string]string
-	digErr error
-	vulns  map[string][]model.Vuln // by platform digest
-	osvErr error
+var (
+	ctx = context.Background()
+	now = time.Date(2026, 12, 24, 18, 0, 0, 0, time.UTC)
+)
+
+func advise(s Source) *Advisor {
+	return &Advisor{Source: s, Now: func() time.Time { return now }, Timeout: 20 * time.Second}
 }
 
-func (f fake) Digest(_ context.Context, ref string) (string, error) { return f.digest[ref], f.digErr }
-func (f fake) KEV(context.Context) ([]string, error)                { return f.kev, f.kevErr }
-func (f fake) NewVulns(_ context.Context, p model.Platform) ([]model.Vuln, error) {
-	return f.vulns[p.Digest], f.osvErr
+func reason(r model.Result, image string) string {
+	for _, x := range r.Rejected {
+		if x.Image == image {
+			return x.Filter + ": " + x.Reason
+		}
+	}
+	return ""
 }
 
-func setup(t *testing.T, l Live, now string) Advisor {
-	t.Helper()
-	b, err := os.ReadFile("../../testdata/python-2026-12-24.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, err := snapshot.Decode(b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := range s.Images {
-		s.Images[i].Platforms[0].Digest = s.Images[i].Tag
-	}
-	at, _ := time.Parse(time.RFC3339, now)
-	return Advisor{Data: store.Single{Data: s}, Live: l, Now: func() time.Time { return at }}
-}
-
-const sameDay = "2026-12-24T18:00:00Z"
-
-func TestLiveFindingChangesPick(t *testing.T) {
-	f := fake{kev: []string{"CVE-2027-1"}, vulns: map[string][]model.Vuln{"3.13-alpine": {{ID: "CVE-2027-1", Severity: "HIGH", Fixable: true}}}}
-	res, err := setup(t, f, sameDay).Recommend(context.Background(), model.Request{Family: "python", MaxCandidates: 1})
-	if err != nil || res.Pick.Image != "python:3.13-slim" {
-		t.Fatalf("%v %+v", err, res.Pick)
-	}
-	if !slices.Equal(res.Freshness.LiveChecked, []string{"registry", "osv", "cisa-kev"}) {
-		t.Fatalf("checked %v", res.Freshness.LiveChecked)
-	}
-}
-
-func TestFailuresAreVisible(t *testing.T) {
-	boom := errors.New("down")
-	res, err := setup(t, fake{kevErr: boom, digErr: boom, osvErr: boom}, sameDay).Recommend(context.Background(), model.Request{Family: "python"})
+func TestRecommendLive(t *testing.T) {
+	w := livetest.New(t)
+	res, err := advise(w.Client(t.TempDir())).Recommend(ctx, model.Request{Family: "python"})
 	if err != nil || res.Pick == nil {
 		t.Fatalf("%v %+v", err, res)
 	}
-	all := strings.Join(res.Warnings, "\n")
-	for _, want := range []string{"registry", "OSV", "CISA"} {
-		if !strings.Contains(all, want) {
-			t.Errorf("no warning about %s in %q", want, all)
+	if res.Pick.Image != "python:3.13-alpine" || !strings.HasPrefix(res.Pick.Pinned, "python:3.13-alpine@sha256:") || res.Pick.Vulns.Total != 0 {
+		t.Fatalf("pick %+v", res.Pick)
+	}
+	if len(res.RunnersUp) != 1 || res.RunnersUp[0].Image != "python:3.13-slim" || res.RunnersUp[0].Vulns.FixableCritHigh != 1 || res.RunnersUp[0].Vulns.Fixable != 1 {
+		t.Fatalf("runners-up %+v", res.RunnersUp)
+	}
+	// Debian testing has no vulnerability data. It must not look clean.
+	if got := reason(res, "python:3.13"); !strings.HasPrefix(got, "cannot-check: ") || !strings.Contains(got, "debian forky") {
+		t.Fatalf("python:3.13 %q", got)
+	}
+	if len(res.Freshness.Sources) != 6 || res.Freshness.CheckedAt != "2026-12-24T18:00:00Z" || res.Freshness.OldestData == "" {
+		t.Fatalf("freshness %+v", res.Freshness)
+	}
+}
+
+func TestOneUnreadableImageIsListed(t *testing.T) {
+	c := livetest.New(t).Client(t.TempDir())
+	c.Generate = func(context.Context, string) ([]byte, error) { return nil, errors.New("broken layer") }
+	res, err := advise(c).Recommend(ctx, model.Request{Family: "python"})
+	if err != nil || res.Pick.Image != "python:3.13-slim" || !strings.Contains(reason(res, "python:3.13-alpine"), "broken layer") ||
+		!strings.Contains(strings.Join(res.Warnings, "\n"), "1 of 3 images could not be looked up") {
+		t.Fatalf("%v %+v", err, res)
+	}
+}
+
+func TestSlowImageIsReadyNextTime(t *testing.T) {
+	c := livetest.New(t).Client(t.TempDir())
+	inner, release := c.Generate, make(chan struct{})
+	c.Generate = func(ctx context.Context, ref string) ([]byte, error) { <-release; return inner(ctx, ref) }
+	a := advise(c)
+	a.Timeout = 2 * time.Second
+	res, err := a.Recommend(ctx, model.Request{Family: "python"})
+	if err != nil || res.Pick == nil || res.Pick.Image != "python:3.13-slim" || !strings.Contains(reason(res, "python:3.13-alpine"), "ask again") {
+		t.Fatalf("%v %+v", err, res)
+	}
+	close(release)
+	a.Timeout = 20 * time.Second
+	if res, err = a.Recommend(ctx, model.Request{Family: "python"}); err != nil || res.Pick.Image != "python:3.13-alpine" {
+		t.Fatalf("%v %+v", err, res)
+	}
+}
+
+// Whatever fails, an image is never recommended without its evidence.
+func TestSourceFailures(t *testing.T) {
+	for source, want := range map[string]string{"library": "error", "support": "error", "notes": "error", "registry": "no pick", "osv": "no pick", "kev": "warning", "osv details": "warning"} {
+		w := livetest.New(t)
+		w.Down(source, true)
+		res, err := advise(w.Client(t.TempDir())).Recommend(ctx, model.Request{Family: "python", Libc: "glibc"})
+		got := "clean"
+		switch {
+		case err != nil:
+			got = "error"
+		case res.Pick == nil:
+			got = "no pick"
+		case strings.Contains(strings.Join(res.Warnings, "\n"), "CISA") || strings.Contains(strings.Join(res.Warnings, "\n"), "unknown severity"):
+			got = "warning"
+		}
+		if got != want {
+			t.Errorf("%s down: %s, want %s (%v %+v)", source, got, want, err, res)
 		}
 	}
-	if len(res.Freshness.LiveChecked) != 0 {
-		t.Errorf("claims to have checked %v", res.Freshness.LiveChecked)
-	}
 }
 
-func TestNewerBuildKeepsScannedDigest(t *testing.T) {
-	a := setup(t, fake{digest: map[string]string{"python:3.13-alpine": "sha256:new"}}, sameDay)
-	res, err := a.Recommend(context.Background(), model.Request{Family: "python"})
-	if err != nil || strings.Contains(res.Pick.Pinned, "sha256:new") || !strings.Contains(strings.Join(res.Warnings, "\n"), "python:3.13-alpine has a newer build") {
-		t.Fatalf("%v %s %v", err, res.Pick.Pinned, res.Warnings)
+func TestSavedDataIsUsedOffline(t *testing.T) {
+	w := livetest.New(t)
+	a := advise(w.Client(t.TempDir()))
+	if _, err := a.Recommend(ctx, model.Request{Family: "python", Offline: true}); err == nil {
+		t.Fatal("answered offline without any data")
 	}
-}
-
-func TestDataAge(t *testing.T) {
-	ctx := context.Background()
-	old := func(w []string) bool { return strings.Contains(strings.Join(w, "\n"), "days old") }
-	if res, err := setup(t, fake{}, "2026-12-26T15:00:00Z").Recommend(ctx, model.Request{Family: "python"}); err != nil || old(res.Warnings) {
-		t.Fatalf("under 48 hours: %v %v", err, res.Warnings)
-	}
-	if res, err := setup(t, fake{}, "2026-12-27T15:00:00Z").Recommend(ctx, model.Request{Family: "python"}); err != nil || !old(res.Warnings) {
-		t.Fatalf("over 48 hours: %v %v", err, res.Warnings)
-	}
-	late := setup(t, fake{}, "2027-01-05T00:00:00Z")
-	if _, err := late.Recommend(ctx, model.Request{Family: "python"}); !errors.Is(err, ErrStale) {
-		t.Fatalf("over 7 days: %v", err)
-	}
-	if res, err := late.Recommend(ctx, model.Request{Family: "python", Offline: true}); err != nil || !old(res.Warnings) {
-		t.Fatalf("offline: %v %v", err, res.Warnings)
-	}
-}
-
-func TestOfflineNeverCallsOut(t *testing.T) {
-	if _, err := setup(t, nil, sameDay).Recommend(context.Background(), model.Request{Family: "python", Offline: true}); err != nil {
+	first, err := a.Recommend(ctx, model.Request{Family: "python"})
+	if err != nil {
 		t.Fatal(err)
 	}
+	n := w.Calls("registry") + w.Calls("osv") + w.Calls("library")
+	res, err := a.Recommend(ctx, model.Request{Family: "python", Offline: true})
+	if err != nil || res.Pick.Pinned != first.Pick.Pinned || !strings.Contains(res.Warnings[0], "Offline") {
+		t.Fatalf("%v %+v", err, res)
+	}
+	if w.Calls("registry")+w.Calls("osv")+w.Calls("library") != n {
+		t.Fatal("offline used the network")
+	}
 }
 
-func TestUncoveredDistributionIsNamed(t *testing.T) {
-	a := setup(t, fake{osvErr: errors.New("must not be called")}, sameDay)
-	d := a.Data.(store.Single).Data
-	for i := range d.Images {
-		d.Images[i].OSLive = false
-	}
-	res, err := a.Recommend(context.Background(), model.Request{Family: "python"})
-	if err != nil || !strings.Contains(strings.Join(res.Warnings, " "), "OSV does not cover") {
+// aged makes the list of images look old and unreachable.
+type aged struct {
+	*live.Client
+	at time.Time
+}
+
+func (a aged) Library(ctx context.Context) (map[string]string, cache.Info, error) {
+	m, _, err := a.Client.Library(ctx)
+	return m, cache.Info{At: a.at, Stale: true}, err
+}
+
+func TestOldDataIsNamedThenRefused(t *testing.T) {
+	c := livetest.New(t).Client(t.TempDir())
+	res, err := advise(aged{c, now.Add(-3 * 24 * time.Hour)}).Recommend(ctx, model.Request{Family: "python"})
+	if err != nil || !strings.Contains(strings.Join(res.Warnings, "\n"), "Docker's image list could not be reached") {
 		t.Fatalf("%v %v", err, res.Warnings)
+	}
+	old := advise(aged{c, now.Add(-8 * 24 * time.Hour)})
+	if _, err := old.Recommend(ctx, model.Request{Family: "python"}); !errors.Is(err, ErrStale) {
+		t.Fatalf("over 7 days: %v", err)
+	}
+	if _, err := old.Recommend(ctx, model.Request{Family: "python", Offline: true}); err != nil {
+		t.Fatalf("offline: %v", err)
+	}
+}
+
+func TestDeprecatedFamilyNamesTheAlternative(t *testing.T) {
+	res, err := advise(livetest.New(t).Client(t.TempDir())).Recommend(ctx, model.Request{Family: "openjdk"})
+	if err != nil || res.Pick != nil || !strings.Contains(res.Message, "python") {
+		t.Fatalf("%v %+v", err, res)
 	}
 }
 
 func TestUnknownFamily(t *testing.T) {
+	a := advise(livetest.New(t).Client(t.TempDir()))
 	for _, f := range []string{"", "cobol"} {
-		if _, err := setup(t, fake{}, sameDay).Recommend(context.Background(), model.Request{Family: f}); err == nil || !strings.Contains(err.Error(), "python") {
-			t.Fatalf("%q: %v", f, err)
+		if _, err := a.Recommend(ctx, model.Request{Family: f}); err == nil || !strings.Contains(err.Error(), "python") {
+			t.Errorf("%q: %v", f, err)
 		}
 	}
+}
+
+func TestDistributionWithoutDataIsNeverClean(t *testing.T) {
+	c := livetest.New(t).Client(t.TempDir())
+	c.Generate = func(context.Context, string) ([]byte, error) {
+		return livetest.SBOM("pkg:apk/alpine/busybox@1?distro=alpine-3.9.1"), nil
+	}
+	res, err := advise(c).Recommend(ctx, model.Request{Family: "python"})
+	if err != nil || !strings.Contains(reason(res, "python:3.13-alpine"), "no vulnerability data for Alpine:v3.9") {
+		t.Fatalf("%v %+v", err, res.Rejected)
+	}
+}
+
+func TestOldDistributionIsRejected(t *testing.T) {
+	res, err := advise(ended{livetest.New(t).Client(t.TempDir())}).Recommend(ctx, model.Request{Family: "python"})
+	if err != nil || !strings.Contains(reason(res, "python:3.13-alpine"), "out of support") {
+		t.Fatalf("%v %+v", err, res.Rejected)
+	}
+}
+
+type ended struct{ *live.Client }
+
+func (e ended) Support(ctx context.Context) (map[string][]model.Cycle, cache.Info, error) {
+	m, i, err := e.Client.Support(ctx)
+	m["alpine"] = []model.Cycle{{Name: "3.25", EOL: "2020-11-01"}}
+	return m, i, err
 }

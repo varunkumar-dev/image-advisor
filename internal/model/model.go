@@ -1,22 +1,17 @@
 // Package model holds the types shared by the engine, the CLI and the MCP server.
 package model
 
-// SchemaVersion is the snapshot format this build reads and writes.
-const SchemaVersion = 2
-
-// Snapshot is a saved scan of the trusted image list.
+// Snapshot is what was looked up to answer one request.
 type Snapshot struct {
-	Schema      int               `json:"schema"`
-	GeneratedAt string            `json:"generated_at"` // RFC 3339, UTC
-	Scanner     string            `json:"scanner"`
+	CheckedAt   string            `json:"checked_at"` // RFC 3339, UTC
 	Families    map[string]Family `json:"families"`
-	KEV         []string          `json:"kev"` // known-exploited CVEs present in Images
+	KEV         []string          `json:"kev"` // known-exploited CVEs
 	Images      []Image           `json:"images"`
 	Unsupported []Unsupported     `json:"unsupported,omitempty"`
 }
 
-// Unsupported is a listed image that could not be scanned reliably. It is kept
-// so that nobody mistakes it for a clean one.
+// Unsupported is an image that could not be checked reliably. It is kept so
+// that nobody mistakes it for a clean one.
 type Unsupported struct {
 	Family string `json:"family"`
 	Image  string `json:"image"`
@@ -45,7 +40,7 @@ type Cycle struct {
 // Over reports whether support has ended by the given YYYY-MM-DD date.
 func (c Cycle) Over(today string) bool { return c.Ended || (c.EOL != "" && c.EOL <= today) }
 
-// Image is one scanned tag.
+// Image is one tag.
 type Image struct {
 	Family  string `json:"family"`
 	Repo    string `json:"repo"`
@@ -59,10 +54,7 @@ type Image struct {
 	OSVersion    string   `json:"os_version"`
 	// OSEnded marks a distribution release that is out of support, so its
 	// vulnerability data is no longer complete.
-	OSEnded bool `json:"os_ended,omitempty"`
-	// OSLive is true when OSV covers the distribution, so the live check can
-	// find new vulnerabilities in it.
-	OSLive    bool       `json:"os_live"`
+	OSEnded   bool       `json:"os_ended,omitempty"`
 	Libc      string     `json:"libc"` // glibc or musl
 	HasShell  bool       `json:"has_shell"`
 	Publisher string     `json:"publisher"` // official, verified or community
@@ -75,7 +67,8 @@ func (i Image) Ref() string { return i.Repo + ":" + i.Tag }
 // Pinned is the image name with its tag and digest.
 func (i Image) Pinned() string { return i.Ref() + "@" + i.Digest }
 
-// Platform is the scan result for one processor type.
+// Platform is an image for one processor type. Its digest is empty until its
+// contents have been looked up.
 type Platform struct {
 	Arch     string    `json:"arch"`
 	Digest   string    `json:"digest"`
@@ -83,7 +76,6 @@ type Platform struct {
 	Created  string    `json:"created"` // YYYY-MM-DD
 	Packages []Package `json:"packages"`
 	Vulns    []Vuln    `json:"vulns"`
-	OSVIDs   []string  `json:"osv_ids"` // OSV records already known at scan time
 }
 
 // Package is an installed package, named as OSV names it.
@@ -98,8 +90,6 @@ type Vuln struct {
 	ID       string `json:"id"`
 	Severity string `json:"severity"` // CRITICAL, HIGH, MEDIUM, LOW or UNKNOWN
 	Fixable  bool   `json:"fixable,omitempty"`
-	// KernelOnly marks findings that exist only in kernel header packages.
-	KernelOnly bool `json:"kernel_only,omitempty"`
 }
 
 // Request is what a caller asks for. Empty fields take the documented defaults.
@@ -160,12 +150,10 @@ type Breakdown struct {
 
 // VulnSummary counts the vulnerabilities behind a score.
 type VulnSummary struct {
-	Total             int      `json:"total"`
-	Fixable           int      `json:"fixable"`
-	FixableCritHigh   int      `json:"fixable_critical_high"`
-	KernelHeadersOnly int      `json:"ignored_kernel_headers"`
-	KnownExploited    []string `json:"known_exploited"`
-	NewSinceScan      []string `json:"new_since_scan"`
+	Total           int      `json:"total"`
+	Fixable         int      `json:"fixable"`
+	FixableCritHigh int      `json:"fixable_critical_high"`
+	KnownExploited  []string `json:"known_exploited"`
 }
 
 // Rejected is an image removed by a filter.
@@ -177,8 +165,7 @@ type Rejected struct {
 
 // Freshness says how current the evidence is.
 type Freshness struct {
-	AsOf        string   `json:"as_of"`
-	ScannedAt   string   `json:"scanned_at"`
-	Scanner     string   `json:"scanner"`
-	LiveChecked []string `json:"live_checked"`
+	CheckedAt  string   `json:"checked_at"`
+	OldestData string   `json:"oldest_data"`
+	Sources    []string `json:"sources"`
 }

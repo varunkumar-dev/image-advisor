@@ -12,14 +12,17 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	gocvss20 "github.com/pandatix/go-cvss/20"
 	gocvss30 "github.com/pandatix/go-cvss/30"
 	gocvss31 "github.com/pandatix/go-cvss/31"
 	gocvss40 "github.com/pandatix/go-cvss/40"
 
+	"github.com/varunkumar-dev/image-advisor/internal/cache"
 	"github.com/varunkumar-dev/image-advisor/internal/model"
 )
 
@@ -27,18 +30,64 @@ const (
 	batchSize = 1000
 	maxPages  = 20
 	maxBody   = 64 << 20
+	parallel  = 20
+
+	matchTTL    = time.Hour
+	upstreamTTL = 24 * time.Hour
 )
 
 var cveRE = regexp.MustCompile(`CVE-\d{4}-\d{4,}`)
 
 // Client queries OSV. The zero value is not usable; call New.
 type Client struct {
-	HTTP *http.Client
-	Base string
+	HTTP  *http.Client
+	Base  string
+	Cache *cache.Cache
 }
 
 // New returns a client for the public API.
-func New(h *http.Client) *Client { return &Client{HTTP: h, Base: "https://api.osv.dev"} }
+func New(h *http.Client, c *cache.Cache) *Client {
+	return &Client{HTTP: h, Base: "https://api.osv.dev", Cache: c}
+}
+
+// ErrNoData means that OSV has no records for a distribution release. Without
+// this check its images would look free of vulnerabilities.
+var ErrNoData = errors.New("OSV has no vulnerability data")
+
+// Every distribution ships OpenSSL and has fixed many vulnerabilities in it, so
+// asking about its oldest version must find some.
+const control = "openssl"
+
+// records are the distributions OSV has per-vulnerability data for, and how the
+// IDs of those records start. Some releases only have a few old advisories.
+var records = map[string]string{"Debian": "DEBIAN-CVE-", "Alpine": "ALPINE-CVE-", "Ubuntu": "UBUNTU-CVE-", "Rocky Linux": "RLSA-", "AlmaLinux": "ALSA-"}
+
+func distribution(ecosystem string) string {
+	name, _, _ := strings.Cut(ecosystem, ":")
+	return name
+}
+
+// distributions lists the distribution releases among the packages. Ubuntu's
+// paid updates are an addition to a release, not one of their own.
+func distributions(pkgs []model.Package) []string {
+	var out []string
+	for _, p := range pkgs {
+		if records[distribution(p.Ecosystem)] != "" && !strings.HasPrefix(p.Ecosystem, paid) && !slices.Contains(out, p.Ecosystem) {
+			out = append(out, p.Ecosystem)
+		}
+	}
+	return out
+}
+
+// Updates that need a paid Ubuntu subscription.
+const paid = "Ubuntu:Pro:"
+
+// match is an OSV record and the packages it affects, as positions in the list
+// that was asked about.
+type match struct {
+	Modified string `json:"m"`
+	Packages []int  `json:"p"`
+}
 
 type query struct {
 	Package   pkg    `json:"package"`
@@ -51,18 +100,66 @@ type pkg struct {
 	Ecosystem string `json:"ecosystem"`
 }
 
-// IDs returns the OSV record IDs affecting any of the packages, sorted, with
-// the packages each one affects.
-func (c *Client) IDs(ctx context.Context, pkgs []model.Package) (map[string][]model.Package, error) {
-	out := map[string][]model.Package{}
-	for part := range slices.Chunk(pkgs, batchSize) {
+// Vulns returns the known vulnerabilities of the packages, sorted by ID.
+// complete is false when the details of some could not be read; those are still
+// returned, with unknown severity.
+func (c *Client) Vulns(ctx context.Context, pkgs []model.Package) (found []model.Vuln, complete bool, info cache.Info, err error) {
+	if len(pkgs) == 0 {
+		return []model.Vuln{}, true, cache.Info{At: time.Now()}, nil
+	}
+	key, err := json.Marshal(pkgs)
+	if err != nil {
+		return nil, false, info, err
+	}
+	asked := slices.Clone(pkgs)
+	for _, e := range distributions(pkgs) {
+		asked = append(asked, model.Package{Ecosystem: e, Name: control, Version: "0"})
+	}
+	b, info, err := c.Cache.Get(ctx, "osv/match/"+string(key), matchTTL, func(ctx context.Context) ([]byte, error) {
+		m, err := c.matches(ctx, asked)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(m)
+	})
+	if err != nil {
+		return nil, false, info, err
+	}
+	var ids map[string]match
+	if err := json.Unmarshal(b, &ids); err != nil {
+		return nil, false, info, err
+	}
+	covered := map[string]bool{}
+	for id, m := range ids {
+		m.Packages = slices.DeleteFunc(m.Packages, func(n int) bool {
+			if n >= len(pkgs) && strings.HasPrefix(id, records[distribution(asked[n].Ecosystem)]) {
+				covered[asked[n].Ecosystem] = true
+			}
+			return n >= len(pkgs)
+		})
+		if ids[id] = m; len(m.Packages) == 0 {
+			delete(ids, id)
+		}
+	}
+	for _, p := range asked[len(pkgs):] {
+		if !covered[p.Ecosystem] {
+			return nil, false, info, fmt.Errorf("%w for %s", ErrNoData, p.Ecosystem)
+		}
+	}
+	found, err = c.details(ctx, ids, pkgs)
+	return found, err == nil, info, nil
+}
+
+func (c *Client) matches(ctx context.Context, pkgs []model.Package) (map[string]match, error) {
+	out := map[string]match{}
+	for start := 0; start < len(pkgs); start += batchSize {
 		type item struct {
 			q query
-			p model.Package
+			n int
 		}
 		var todo []item
-		for _, p := range part {
-			todo = append(todo, item{query{Package: pkg{p.Name, p.Ecosystem}, Version: p.Version}, p})
+		for n, p := range pkgs[start:min(start+batchSize, len(pkgs))] {
+			todo = append(todo, item{query{Package: pkg{p.Name, p.Ecosystem}, Version: p.Version}, start + n})
 		}
 		for page := 0; len(todo) > 0; page++ {
 			if page == maxPages {
@@ -77,7 +174,8 @@ func (c *Client) IDs(ctx context.Context, pkgs []model.Package) (map[string][]mo
 			var resp struct {
 				Results []struct {
 					Vulns []struct {
-						ID string `json:"id"`
+						ID       string `json:"id"`
+						Modified string `json:"modified"`
 					} `json:"vulns"`
 					Next string `json:"next_page_token"`
 				} `json:"results"`
@@ -91,7 +189,8 @@ func (c *Client) IDs(ctx context.Context, pkgs []model.Package) (map[string][]mo
 			var next []item
 			for i, r := range resp.Results {
 				for _, v := range r.Vulns {
-					out[v.ID] = append(out[v.ID], todo[i].p)
+					m := out[v.ID]
+					out[v.ID] = match{Modified: v.Modified, Packages: append(m.Packages, todo[i].n)}
 				}
 				if r.Next != "" {
 					t := todo[i]
@@ -111,6 +210,7 @@ type record struct {
 	Aliases   []string `json:"aliases"`
 	Upstream  []string `json:"upstream"`
 	Severity  []struct {
+		Type  string `json:"type"`
 		Score string `json:"score"`
 	} `json:"severity"`
 	DB struct {
@@ -118,80 +218,162 @@ type record struct {
 	} `json:"database_specific"`
 	Affected []struct {
 		Package pkg `json:"package"`
-		Ranges  []struct {
+		More    struct {
+			Urgency any `json:"urgency"` // Debian's own rating
+		} `json:"ecosystem_specific"`
+		Ranges []struct {
 			Events []map[string]string `json:"events"`
 		} `json:"ranges"`
 	} `json:"affected"`
 }
 
-// Vulns fetches the details of the given records, ten at a time. A record that
-// cannot be fetched is still returned, with unknown severity, and err is set.
-// Withdrawn records are left out.
-func (c *Client) Vulns(ctx context.Context, ids map[string][]model.Package) (map[string]model.Vuln, error) {
+// details reads the matched records, several at a time, and merges the ones
+// about the same CVE. Withdrawn records are left out.
+func (c *Client) details(ctx context.Context, ids map[string]match, pkgs []model.Package) ([]model.Vuln, error) {
 	var (
 		mu   sync.Mutex
 		wg   sync.WaitGroup
 		errs []error
-		out  = map[string]model.Vuln{}
-		slot = make(chan struct{}, 10)
+		byID = map[string]model.Vuln{}
+		slot = make(chan struct{}, parallel)
 	)
-	for id, pkgs := range ids {
+	for id, m := range ids {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			slot <- struct{}{}
 			defer func() { <-slot }()
-			v, ok, err := c.vuln(ctx, id, pkgs)
+			vs, err := c.vulns(ctx, id, m, pkgs)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
 				errs = append(errs, err)
 			}
-			if ok {
-				out[id] = v
+			for _, v := range vs {
+				if old, seen := byID[v.ID]; seen {
+					v.Fixable = v.Fixable || old.Fixable
+					if severityRank[old.Severity] > severityRank[v.Severity] {
+						v.Severity = old.Severity
+					}
+				}
+				byID[v.ID] = v
 			}
 		}()
 	}
 	wg.Wait()
+	out := make([]model.Vuln, 0, len(byID))
+	for _, v := range byID {
+		out = append(out, v)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, errors.Join(errs...)
 }
 
-func (c *Client) vuln(ctx context.Context, id string, pkgs []model.Package) (model.Vuln, bool, error) {
-	v := model.Vuln{ID: CVE(id), Severity: "UNKNOWN"}
+var severityRank = map[string]int{"LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
+
+// vulns turns one record into the vulnerabilities it is about. An advisory of
+// Rocky Linux, AlmaLinux or Ubuntu can cover many.
+func (c *Client) vulns(ctx context.Context, id string, m match, pkgs []model.Package) ([]model.Vuln, error) {
 	var r record
-	if err := c.get(ctx, id, &r); err != nil {
-		return v, true, err
+	if err := c.get(ctx, id, m.Modified, cache.Forever, &r); err != nil {
+		return []model.Vuln{{ID: CVE(id), Severity: "UNKNOWN"}}, err
 	}
 	if r.Withdrawn != "" {
-		return v, false, nil
+		return nil, nil
 	}
-	for _, a := range slices.Concat(r.Upstream, r.Aliases) {
-		if strings.HasPrefix(a, "CVE-") {
-			v.ID = a
-			break
+	ids := []string{CVE(id)}
+	if !strings.HasPrefix(ids[0], "CVE-") {
+		var cves []string
+		for _, a := range slices.Concat(r.Upstream, r.Aliases) {
+			if strings.HasPrefix(a, "CVE-") && !slices.Contains(cves, a) {
+				cves = append(cves, a)
+			}
+		}
+		switch {
+		case len(cves) > 0:
+			ids = cves
+		case bugfix.MatchString(id):
+			return nil, nil
 		}
 	}
-	v.Severity = severity(r)
-	if v.Severity == "UNKNOWN" && strings.HasPrefix(v.ID, "CVE-") && v.ID != id {
-		// Distribution records often leave severity to the CVE record. A
-		// missing CVE record just means the severity stays unknown.
-		var up record
-		if c.get(ctx, v.ID, &up) == nil {
-			v.Severity = severity(up)
+	fixable := len(m.Packages) > 0
+	for _, n := range m.Packages {
+		fixable = fixable && hasFix(r, pkgs[n])
+	}
+	own := rating(r, m, pkgs)
+	if own == "" {
+		own = severity(r)
+	}
+	var out []model.Vuln
+	for _, cve := range ids {
+		v := model.Vuln{ID: cve, Severity: own, Fixable: fixable}
+		if cve != id && strings.HasPrefix(cve, "CVE-") && (own == "UNKNOWN" || len(ids) > 1) {
+			// The record leaves severity to the CVE, or gives one for all. A
+			// missing CVE record just means the severity stays as it is.
+			var up record
+			if c.get(ctx, cve, "", upstreamTTL, &up) == nil {
+				if s := severity(up); s != "UNKNOWN" {
+					v.Severity = s
+				}
+			}
 		}
+		out = append(out, v)
 	}
-	v.Fixable = len(pkgs) > 0
-	for _, p := range pkgs {
-		v.Fixable = v.Fixable && hasFix(r, p)
-	}
-	return v, true, nil
+	return out, nil
 }
 
-func (c *Client) get(ctx context.Context, id string, r *record) error {
-	return c.do(ctx, http.MethodGet, "/v1/vulns/"+url.PathEscape(id), nil, r)
+// Advisories that fix bugs or add features, not vulnerabilities.
+var bugfix = regexp.MustCompile(`^(AL|RL)(BA|EA)-`)
+
+// rating is the distribution's own severity, which takes into account how it
+// builds the package, or "" when it gives none.
+func rating(r record, m match, pkgs []model.Package) string {
+	word := ""
+	for _, s := range r.Severity {
+		if s.Type == "Ubuntu" {
+			word = s.Score
+		}
+	}
+	for _, a := range r.Affected {
+		for _, n := range m.Packages {
+			if u, ok := a.More.Urgency.(string); ok && a.Package == (pkg{pkgs[n].Name, pkgs[n].Ecosystem}) {
+				word = u
+			}
+		}
+	}
+	switch strings.ToLower(word) {
+	case "critical":
+		return "CRITICAL"
+	case "high":
+		return "HIGH"
+	case "medium":
+		return "MEDIUM"
+	case "low", "negligible", "unimportant":
+		return "LOW"
+	}
+	return ""
+}
+
+// get reads one record. Records are saved per modification date, so a changed
+// one is read again.
+func (c *Client) get(ctx context.Context, id, modified string, ttl time.Duration, r *record) error {
+	b, _, err := c.Cache.Get(ctx, "osv/record/"+id+"@"+modified, ttl, func(ctx context.Context) ([]byte, error) {
+		var full record
+		if err := c.do(ctx, http.MethodGet, "/v1/vulns/"+url.PathEscape(id), nil, &full); err != nil {
+			return nil, err
+		}
+		return json.Marshal(full) // only the fields used here
+	})
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, r)
 }
 
 func hasFix(r record, p model.Package) bool {
+	if strings.HasPrefix(p.Ecosystem, paid) {
+		return false
+	}
 	for _, a := range r.Affected {
 		if a.Package.Name != p.Name || a.Package.Ecosystem != p.Ecosystem {
 			continue

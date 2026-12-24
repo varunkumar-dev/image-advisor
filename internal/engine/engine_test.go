@@ -35,7 +35,7 @@ func run(t *testing.T, s model.Snapshot, r model.Request) model.Result {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := Recommend(s, n, asOf, nil)
+	res, err := Recommend(s, n, asOf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,12 +67,12 @@ func TestWorkedExample(t *testing.T) {
 	}
 	for _, i := range s.Images {
 		if i.Tag == "3.8-slim" {
-			if got := score(i, s, []string{"amd64"}, presets["security"], asOf, nil).Score; got != 23.7 {
+			if got := score(i, s, []string{"amd64"}, presets["security"], asOf).Score; got != 23.7 {
 				t.Fatalf("3.8-slim would score %v", got)
 			}
 		}
 	}
-	if full := res.RunnersUp[1].Vulns; full.Total != 1432 || full.KernelHeadersOnly != 836 || full.Fixable != 8 {
+	if full := res.RunnersUp[1].Vulns; full.Total != 1432-836 || full.Fixable != 8 {
 		t.Fatalf("full image counts = %+v", full)
 	}
 	if !strings.Contains(strings.Join(res.Warnings, "\n"), "not directly comparable") {
@@ -106,7 +106,7 @@ func TestSameInputSameOutput(t *testing.T) {
 func small(tag string, f func(*model.Image)) model.Image {
 	i := model.Image{Family: "python", Repo: "python", Tag: tag, Version: "3.13", Digest: "sha256:" + tag, OS: "debian",
 		Libc: "glibc", HasShell: true, Publisher: "official",
-		Platforms: []model.Platform{{Arch: "amd64", SizeMB: 40, Created: "2026-12-20"}}}
+		Platforms: []model.Platform{{Arch: "amd64", Digest: "sha256:amd64", SizeMB: 40, Created: "2026-12-20"}}}
 	if f != nil {
 		f(&i)
 	}
@@ -114,7 +114,7 @@ func small(tag string, f func(*model.Image)) model.Image {
 }
 
 func snap(images ...model.Image) model.Snapshot {
-	return model.Snapshot{Schema: 2, GeneratedAt: "2026-12-24T00:00:00Z", Images: images, Families: map[string]model.Family{
+	return model.Snapshot{CheckedAt: "2026-12-24T00:00:00Z", Images: images, Families: map[string]model.Family{
 		"python": {Repo: "python", Cycles: []model.Cycle{{Name: "3.13", EOL: "2029-10-31"}, {Name: "3.8", EOL: "2024-10-07"}}}}}
 }
 
@@ -188,22 +188,13 @@ func TestTiePrefersGlibcThenSize(t *testing.T) {
 
 func TestScoreUsesWorstPlatform(t *testing.T) {
 	i := small("x", func(i *model.Image) {
-		i.Platforms = append(i.Platforms, model.Platform{Arch: "arm64", SizeMB: 40, Created: "2026-12-20",
+		i.Platforms = append(i.Platforms, model.Platform{Arch: "arm64", Digest: "sha256:arm64", SizeMB: 40, Created: "2026-12-20",
 			Vulns: []model.Vuln{{ID: "CVE-1", Severity: "CRITICAL", Fixable: true}}})
 	})
 	one := run(t, snap(i), model.Request{}).Pick
 	both := run(t, snap(i), model.Request{Arch: []string{"amd64", "arm64"}}).Pick
 	if both.Breakdown.Security >= one.Breakdown.Security || both.Vulns.Total != 1 {
 		t.Fatalf("one %+v both %+v", one, both)
-	}
-}
-
-func TestExtraVulnsCount(t *testing.T) {
-	s := snap(small("x", nil))
-	n, _ := Normalize(model.Request{Family: "python"})
-	res, err := Recommend(s, n, asOf, map[string][]model.Vuln{Key("python:x", "amd64"): {{ID: "CVE-NEW", Severity: "HIGH", Fixable: true}}})
-	if err != nil || !reflect.DeepEqual(res.Pick.Vulns.NewSinceScan, []string{"CVE-NEW"}) || res.Pick.Breakdown.Security >= 60 {
-		t.Fatalf("%v %+v", err, res.Pick)
 	}
 }
 
@@ -224,7 +215,7 @@ func TestNormalize(t *testing.T) {
 func TestUnknownFamilyListsSupported(t *testing.T) {
 	for _, f := range []string{"", "cobol"} {
 		n, _ := Normalize(model.Request{Family: f})
-		if _, err := Recommend(load(t), n, asOf, nil); err == nil || !strings.Contains(err.Error(), "python") {
+		if _, err := Recommend(load(t), n, asOf); err == nil || !strings.Contains(err.Error(), "python") {
 			t.Fatalf("err = %v", err)
 		}
 	}
@@ -272,7 +263,7 @@ func TestUnscannableIsNeverClean(t *testing.T) {
 	s := snap()
 	s.Unsupported = []model.Unsupported{{Family: "python", Image: "python:x", Reason: "no packages"}}
 	res := run(t, s, model.Request{})
-	if res.Pick != nil || rejected(res, "python:x") != "cannot-scan" || !strings.Contains(res.Message, "no packages") {
+	if res.Pick != nil || rejected(res, "python:x") != "cannot-check" || !strings.Contains(res.Message, "no packages") {
 		t.Fatalf("%+v", res)
 	}
 }
@@ -283,7 +274,7 @@ func TestOtherVariantsAndUnscannedVersions(t *testing.T) {
 	if res := run(t, s, model.Request{Version: "3.13"}); res.Pick.Image != "python:3.13" || !reflect.DeepEqual(res.OtherVariants, []string{"fpm"}) {
 		t.Fatalf("%+v", res)
 	}
-	if m := run(t, s, model.Request{Version: "3.12"}).Message; !strings.Contains(m, "does not scan it") || !strings.Contains(m, "3.13") {
+	if m := run(t, s, model.Request{Version: "3.12"}).Message; !strings.Contains(m, "publishes no image") || !strings.Contains(m, "3.13") {
 		t.Fatal(m)
 	}
 }
@@ -304,5 +295,28 @@ func TestDefaultVersionIsOneThatWasScanned(t *testing.T) {
 	s.Families["python"] = model.Family{Cycles: append([]model.Cycle{{Name: "4.0", EOL: "2035-01-01"}}, s.Families["python"].Cycles...)}
 	if res := run(t, s, model.Request{}); res.Pick == nil || res.Pick.Image != "python:3.13" {
 		t.Fatalf("%+v", res)
+	}
+}
+
+func TestImageThatWasNotLookedUpIsNeverScored(t *testing.T) {
+	s := snap(small("x", func(i *model.Image) { i.Platforms[0].Digest = "" }))
+	if res := run(t, s, model.Request{}); res.Pick != nil || rejected(res, "python:x") != "cannot-check" {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestCandidates(t *testing.T) {
+	old := small("3.12", func(i *model.Image) { i.Version = "3.12" })
+	s := snap(old, small("3.13", nil), small("3.13-fpm", func(i *model.Image) { i.Variant = "fpm" }))
+	s.Families["python"] = model.Family{Cycles: append(s.Families["python"].Cycles, model.Cycle{Name: "3.12", EOL: "2028-10-31"})}
+	for version, want := range map[string][]string{"": {"3.13"}, "3.12": {"3.12"}, "3": {"3.13", "3.12"}, "4": nil} {
+		n, _ := Normalize(model.Request{Family: "python", Version: version})
+		var got []string
+		for _, i := range Candidates(s, n, asOf) {
+			got = append(got, i.Tag)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("version %q: %v, want %v", version, got, want)
+		}
 	}
 }

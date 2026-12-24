@@ -1,8 +1,11 @@
-// Package official turns Docker's list of Official Images into the set of
-// images to scan.
+// Package official turns Docker's list of Official Images into the images that
+// can be recommended.
 package official
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"sort"
@@ -11,18 +14,6 @@ import (
 
 	"github.com/varunkumar-dev/image-advisor/internal/model"
 )
-
-// Limits on what is scanned for one family.
-const (
-	maxLines    = 3  // release lines
-	maxPerLine  = 6  // builds in one release line
-	maxFamily   = 12 // builds in total
-	allLinesMax = 30
-)
-
-// Families that keep every supported release line, because projects often stay
-// on an older one.
-var allLines = map[string]bool{"python": true, "node": true}
 
 // Build is one entry of a library file.
 type Build struct {
@@ -123,12 +114,12 @@ func variant(suffix string) (name, flavour string) {
 type candidate struct {
 	img     model.Image
 	flavour string
-	order   int
 	latest  bool
 }
 
-// Select picks the images to scan. It returns them with the family's release
-// lines, adding a line without a support date for each one cycles does not know.
+// Select picks one build for each supported release line, variant and flavour.
+// It returns them with the family's release lines, adding a line without a
+// support date for each one that cycles does not know.
 func Select(family string, builds []Build, cycles []model.Cycle, today string) ([]model.Image, []model.Cycle, string) {
 	var all []candidate
 	versioned := false
@@ -137,11 +128,11 @@ func Select(family string, builds []Build, cycles []model.Cycle, today string) (
 	unversioned := slices.ContainsFunc(builds, func(b Build) bool {
 		return slices.Contains(b.Tags, "latest") && !slices.ContainsFunc(b.Tags, versionTag.MatchString)
 	})
-	for n, b := range builds {
+	for _, b := range builds {
 		if slices.ContainsFunc(b.Tags, prerelease.MatchString) {
 			continue
 		}
-		c := candidate{order: n, latest: slices.Contains(b.Tags, "latest")}
+		c := candidate{latest: slices.Contains(b.Tags, "latest")}
 		c.img = model.Image{Family: family, Repo: family, Publisher: "official"}
 		for _, a := range b.Archs {
 			c.img.Platforms = append(c.img.Platforms, model.Platform{Arch: a})
@@ -206,28 +197,6 @@ func Select(family string, builds []Build, cycles []model.Cycle, today string) (
 	}
 	sort.SliceStable(cycles, func(i, j int) bool { return newer(cycles[i].Name, cycles[j].Name) })
 
-	// Release lines worth scanning: supported ones, long-term support first.
-	var lines []string
-	for _, wantLTS := range []bool{true, false} {
-		for _, c := range cycles {
-			lts := c.LTS != "" && c.LTS <= today
-			used := slices.ContainsFunc(all, func(x candidate) bool { return x.img.Version == c.Name })
-			if lts == wantLTS && used && !c.Over(today) {
-				lines = append(lines, c.Name)
-			}
-		}
-	}
-	lineCap, familyCap := maxLines, maxFamily
-	if allLines[family] {
-		lineCap, familyCap = allLinesMax, allLinesMax
-	}
-	if len(lines) > lineCap {
-		lines = lines[:lineCap]
-	}
-	if !versioned {
-		lines = []string{""}
-	}
-
 	// The default variant is the one Docker tags "latest".
 	def := ""
 	for _, c := range all {
@@ -240,60 +209,23 @@ func Select(family string, builds []Build, cycles []model.Cycle, today string) (
 		def = all[0].img.Variant
 	}
 
-	perLine := map[string][]candidate{}
-	for _, l := range lines {
-		perLine[l] = pick(all, l, def)
-	}
-	var out []model.Image
-	// Take the default variant of every line before any other variant.
-	for _, wantDefault := range []bool{true, false} {
-		for _, l := range lines {
-			for _, c := range perLine[l] {
-				if (c.img.Variant == def) == wantDefault && len(out) < familyCap {
-					out = append(out, c.img)
-				}
-			}
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Tag < out[j].Tag })
-	return out, cycles, def
-}
-
-// pick keeps one build for each variant and flavour of a release line.
-func pick(all []candidate, line, def string) []candidate {
 	best := map[string]candidate{}
 	for _, c := range all {
-		if c.img.Version != line {
+		if known[c.img.Version].Over(today) {
 			continue
 		}
-		k := c.img.Variant + "|" + c.flavour
+		k := c.img.Version + "|" + c.img.Variant + "|" + c.flavour
 		o, ok := best[k]
-		if !ok || (line != "" && len(c.img.Tag) < len(o.img.Tag)) || (line == "" && c.latest && !o.latest) {
+		if !ok || (c.img.Version != "" && len(c.img.Tag) < len(o.img.Tag)) || (c.img.Version == "" && c.latest && !o.latest) {
 			best[k] = c
 		}
 	}
-	out := make([]candidate, 0, len(best))
+	out := make([]model.Image, 0, len(best))
 	for _, c := range best {
-		out = append(out, c)
+		out = append(out, c.img)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		if (a.img.Variant == def) != (b.img.Variant == def) {
-			return a.img.Variant == def
-		}
-		if len(a.img.Tag) != len(b.img.Tag) {
-			return len(a.img.Tag) < len(b.img.Tag)
-		}
-		return a.order < b.order
-	})
-	limit := maxPerLine
-	if line == "" {
-		limit = maxFamily
-	}
-	if len(out) > limit {
-		out = out[:limit]
-	}
-	return out
+	sort.Slice(out, func(i, j int) bool { return out[i].Tag < out[j].Tag })
+	return out, cycles, def
 }
 
 // lineOf finds the release line of a build: the most specific known one, or
@@ -305,10 +237,8 @@ func lineOf(tags []string, cycles []model.Cycle) string {
 		if m == nil {
 			continue
 		}
-		for _, c := range cycles {
-			if within(m[1], c.Name) && len(c.Name) > len(line) {
-				line = c.Name
-			}
+		if c := Line(m[1], cycles); len(c.Name) > len(line) {
+			line = c.Name
 		}
 		if d := strings.Count(m[1], "."); derived == "" || d == 1 || (strings.Count(derived, ".") != 1 && d < strings.Count(derived, ".")) {
 			derived = m[1]
@@ -318,6 +248,17 @@ func lineOf(tags []string, cycles []model.Cycle) string {
 		return line
 	}
 	return derived
+}
+
+// Line returns the release line a version belongs to, or an empty one.
+func Line(version string, cycles []model.Cycle) model.Cycle {
+	var out model.Cycle
+	for _, c := range cycles {
+		if within(version, c.Name) && len(c.Name) > len(out.Name) {
+			out = c
+		}
+	}
+	return out
 }
 
 func within(version, line string) bool {
@@ -374,4 +315,53 @@ func Deprecation(text string, families map[string]bool) (deprecated bool, altern
 		}
 	}
 	return true, alternatives
+}
+
+// ParseSupport reads the release lines of every endoflife.date product, by
+// Docker Official Image name. The site lists the image names itself; its own
+// product names and aliases are used where it does not.
+func ParseSupport(b []byte) (map[string][]model.Cycle, error) {
+	var in struct {
+		Result []struct {
+			Name        string
+			Aliases     []string
+			Identifiers []struct{ ID string }
+			Releases    []struct {
+				Name, ReleaseDate, LTSFrom, EOLFrom string
+				IsLTS, IsEOL                        bool
+			}
+		}
+	}
+	if err := json.Unmarshal(b, &in); err != nil {
+		return nil, fmt.Errorf("read support dates: %w", err)
+	}
+	if len(in.Result) == 0 {
+		return nil, errors.New("read support dates: no products found")
+	}
+	exact, loose := map[string][]model.Cycle{}, map[string][]model.Cycle{}
+	for _, p := range in.Result {
+		var cycles []model.Cycle
+		for _, r := range p.Releases {
+			if r.IsLTS && r.LTSFrom == "" {
+				r.LTSFrom = r.ReleaseDate
+			}
+			cycles = append(cycles, model.Cycle{Name: r.Name, EOL: r.EOLFrom, LTS: r.LTSFrom, Ended: r.IsEOL && r.EOLFrom == ""})
+		}
+		for _, n := range append(p.Aliases, p.Name) {
+			loose[n] = cycles
+		}
+		for _, id := range p.Identifiers {
+			n, ok := strings.CutPrefix(id.ID, "pkg:docker/library/")
+			n, _, _ = strings.Cut(n, "?")
+			n, _, _ = strings.Cut(n, "@")
+			// Two products can name one image; the one called the same wins.
+			if _, taken := exact[n]; ok && (!taken || p.Name == n) {
+				exact[n] = cycles
+			}
+		}
+	}
+	for n, c := range exact {
+		loose[n] = c
+	}
+	return loose, nil
 }
