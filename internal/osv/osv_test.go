@@ -1,0 +1,147 @@
+package osv
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"testing"
+
+	"github.com/varunkumar-dev/image-advisor/internal/cache"
+	"github.com/varunkumar-dev/image-advisor/internal/model"
+)
+
+func server(t *testing.T, h http.HandlerFunc) *Client {
+	s := httptest.NewServer(h)
+	t.Cleanup(s.Close)
+	return &Client{HTTP: s.Client(), Base: s.URL, Cache: cache.New(t.TempDir())}
+}
+
+func TestMatchesFollowsPages(t *testing.T) {
+	a, b := model.Package{Ecosystem: "Debian:13", Name: "a", Version: "1"}, model.Package{Ecosystem: "Debian:13", Name: "b", Version: "1"}
+	calls := 0
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var in struct{ Queries []query }
+		json.NewDecoder(r.Body).Decode(&in)
+		if calls == 1 {
+			fmt.Fprint(w, `{"results":[{"vulns":[{"id":"X"}]},{"vulns":[{"id":"X"}],"next_page_token":"n"}]}`)
+			return
+		}
+		if len(in.Queries) != 1 || in.Queries[0].PageToken != "n" || in.Queries[0].Package.Name != "b" {
+			t.Errorf("second page query = %+v", in.Queries)
+		}
+		fmt.Fprint(w, `{"results":[{"vulns":[{"id":"Y"}]}]}`)
+	})
+	got, err := c.matches(context.Background(), []model.Package{a, b})
+	want := map[string]match{"X": {Packages: []int{0, 1}}, "Y": {Packages: []int{1}}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("%v %v", err, got)
+	}
+}
+
+func TestFailuresAreNotZeroVulnerabilities(t *testing.T) {
+	c := server(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "no", 503) })
+	if _, _, _, err := c.Vulns(context.Background(), []model.Package{{Name: "a"}}); err == nil {
+		t.Fatal("a failed lookup looked like zero vulnerabilities")
+	}
+	c = server(t, func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{}`) })
+	if _, _, _, err := c.Vulns(context.Background(), []model.Package{{Name: "a"}}); err == nil {
+		t.Fatal("a short answer looked like zero vulnerabilities")
+	}
+}
+
+func TestVulns(t *testing.T) {
+	p := model.Package{Ecosystem: "Debian:13", Name: "pam", Version: "1"}
+	recs := map[string]string{
+		"DEBIAN-CVE-2026-1000": `{"upstream":["CVE-2026-1000"],"affected":[{"package":{"name":"pam","ecosystem":"Debian:12"},"ranges":[{"events":[{"introduced":"0"},{"fixed":"9"}]}]},{"package":{"name":"pam","ecosystem":"Debian:13"},"ranges":[{"events":[{"introduced":"0"}]}]}]}`,
+		"CVE-2026-1000":        `{"severity":[{"score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}]}`,
+		"GHSA-x":               `{"aliases":["CVE-2026-2000"],"database_specific":{"severity":"MODERATE"},"affected":[{"package":{"name":"pam","ecosystem":"Debian:13"},"ranges":[{"events":[{"fixed":"9"}]}]}]}`,
+		"GONE":                 `{"withdrawn":"2026-01-01T00:00:00Z"}`,
+	}
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		if b, ok := recs[r.URL.Path[len("/v1/vulns/"):]]; ok {
+			fmt.Fprint(w, b)
+			return
+		}
+		http.NotFound(w, r)
+	})
+	in := map[string]match{"DEBIAN-CVE-2026-1000": {Packages: []int{0}}, "GHSA-x": {Packages: []int{0}}, "GONE": {Packages: []int{0}}, "ALPINE-CVE-2026-3000": {Packages: []int{0}}}
+	got, err := c.details(context.Background(), in, []model.Package{p})
+	want := []model.Vuln{
+		{ID: "CVE-2026-1000", Severity: "CRITICAL"},
+		{ID: "CVE-2026-2000", Severity: "MEDIUM", Fixable: true},
+		{ID: "CVE-2026-3000", Severity: "UNKNOWN"},
+	}
+	// The error says that one record could not be read.
+	if err == nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("err %v got %+v", err, got)
+	}
+}
+
+func TestSameCVEFromTwoRecordsCountsOnce(t *testing.T) {
+	p := []model.Package{{Ecosystem: "npm", Name: "a", Version: "1"}}
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/querybatch" {
+			fmt.Fprint(w, `{"results":[{"vulns":[{"id":"GHSA-1"},{"id":"GHSA-2"},{"id":"MAL-1"}]}]}`)
+			return
+		}
+		sev := map[string]string{"/v1/vulns/GHSA-1": "HIGH", "/v1/vulns/GHSA-2": "LOW"}[r.URL.Path]
+		fmt.Fprintf(w, `{"aliases":["CVE-2026-1"],"database_specific":{"severity":%q}}`, sev)
+	})
+	got, complete, _, err := c.Vulns(context.Background(), p)
+	if err != nil || !complete || !reflect.DeepEqual(got, []model.Vuln{{ID: "CVE-2026-1", Severity: "HIGH"}}) {
+		t.Fatalf("%v %v %+v", err, complete, got)
+	}
+}
+
+func TestReleaseWithoutDataIsAnError(t *testing.T) {
+	// OSV keeps a few old advisories for releases it no longer follows.
+	for answer, want := range map[string]error{`{"vulns":[{"id":"DEBIAN-CVE-2010-1"}]}`: nil, `{"vulns":[{"id":"DSA-1"}]}`: ErrNoData, `{}`: ErrNoData} {
+		c := server(t, func(w http.ResponseWriter, r *http.Request) {
+			var in struct{ Queries []query }
+			json.NewDecoder(r.Body).Decode(&in)
+			if len(in.Queries) != 2 || in.Queries[1] != (query{Package: pkg{"openssl", "Debian:11"}, Version: "0"}) {
+				t.Errorf("queries = %+v", in.Queries)
+			}
+			fmt.Fprintf(w, `{"results":[{},%s]}`, answer)
+		})
+		got, _, _, err := c.Vulns(context.Background(), []model.Package{{Ecosystem: "Debian:11", Name: "a", Version: "1"}})
+		if !errors.Is(err, want) || len(got) != 0 {
+			t.Errorf("%s: %v %v", answer, err, got)
+		}
+	}
+}
+
+func TestRecordKinds(t *testing.T) {
+	recs := map[string]string{
+		"ALSA-1":               `{"upstream":["CVE-2026-1000","CVE-2026-2000"],"affected":[{"package":{"name":"p","ecosystem":"E"},"ranges":[{"events":[{"fixed":"2"}]}]}]}`,
+		"CVE-2026-1000":        `{"severity":[{"score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}]}`,
+		"ALBA-1":               `{"summary":"bug fix"}`,
+		"UBUNTU-CVE-2026-3000": `{"severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"},{"type":"Ubuntu","score":"medium"}],"affected":[{"package":{"name":"p","ecosystem":"Ubuntu:Pro:E"},"ranges":[{"events":[{"fixed":"2"}]}]}]}`,
+		"DEBIAN-CVE-2026-4000": `{"severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],"affected":[{"package":{"name":"p","ecosystem":"E"},"ecosystem_specific":{"urgency":"unimportant"}}]}`,
+		"DEBIAN-CVE-2026-5000": `{"severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],"affected":[{"package":{"name":"p","ecosystem":"E"},"ecosystem_specific":{"urgency":"not yet assigned"}}]}`,
+	}
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		if b, ok := recs[r.URL.Path[len("/v1/vulns/"):]]; ok {
+			fmt.Fprint(w, b)
+			return
+		}
+		http.NotFound(w, r)
+	})
+	in := map[string]match{"ALSA-1": {Packages: []int{0}}, "ALBA-1": {Packages: []int{0}}, "UBUNTU-CVE-2026-3000": {Packages: []int{1}}, "DEBIAN-CVE-2026-4000": {Packages: []int{0}}, "DEBIAN-CVE-2026-5000": {Packages: []int{0}}}
+	got, err := c.details(context.Background(), in, []model.Package{{Ecosystem: "E", Name: "p"}, {Ecosystem: "Ubuntu:Pro:E", Name: "p"}})
+	want := []model.Vuln{
+		{ID: "CVE-2026-1000", Severity: "CRITICAL", Fixable: true}, // one advisory, two vulnerabilities
+		{ID: "CVE-2026-2000", Severity: "UNKNOWN", Fixable: true},
+		{ID: "CVE-2026-3000", Severity: "MEDIUM"}, // Ubuntu's rating; the fix is for paying users
+		{ID: "CVE-2026-4000", Severity: "LOW"},    // Debian calls it unimportant
+		{ID: "CVE-2026-5000", Severity: "CRITICAL"},
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("%v\n got %+v\nwant %+v", err, got, want)
+	}
+}

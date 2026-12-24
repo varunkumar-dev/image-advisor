@@ -1,0 +1,322 @@
+package engine
+
+import (
+	"encoding/json"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/varunkumar-dev/image-advisor/internal/model"
+)
+
+var asOf = time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+
+func load(t *testing.T) model.Snapshot {
+	t.Helper()
+	b, err := os.ReadFile("../../testdata/python-2026-12-24.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s model.Snapshot
+	if err := json.Unmarshal(b, &s); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func run(t *testing.T, s model.Snapshot, r model.Request) model.Result {
+	t.Helper()
+	if r.Family == "" {
+		r.Family = "python"
+	}
+	n, err := Normalize(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Recommend(s, n, asOf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func rejected(res model.Result, image string) string {
+	for _, r := range res.Rejected {
+		if r.Image == image {
+			return r.Filter
+		}
+	}
+	return ""
+}
+
+// The numbers are the worked example in the design doc.
+func TestWorkedExample(t *testing.T) {
+	s := load(t)
+	res := run(t, s, model.Request{})
+	if res.Pick == nil || res.Pick.Image != "python:3.13-alpine" || res.Pick.Score != 78.6 {
+		t.Fatalf("pick = %+v", res.Pick)
+	}
+	if len(res.RunnersUp) != 2 || res.RunnersUp[0].Image != "python:3.13-slim" || res.RunnersUp[0].Score != 67.9 ||
+		res.RunnersUp[1].Image != "python:3.13" || res.RunnersUp[1].Score != 45.6 {
+		t.Fatalf("runners-up = %+v", res.RunnersUp)
+	}
+	if got := rejected(res, "python:3.8-slim"); got != "support" {
+		t.Fatalf("3.8-slim rejected by %q", got)
+	}
+	for _, i := range s.Images {
+		if i.Tag == "3.8-slim" {
+			if got := score(i, s, []string{"amd64"}, presets["security"], asOf).Score; got != 23.7 {
+				t.Fatalf("3.8-slim would score %v", got)
+			}
+		}
+	}
+	if full := res.RunnersUp[1].Vulns; full.Total != 1432-836 || full.Fixable != 8 {
+		t.Fatalf("full image counts = %+v", full)
+	}
+	if !strings.Contains(strings.Join(res.Warnings, "\n"), "not directly comparable") {
+		t.Fatalf("no cross-distribution warning: %v", res.Warnings)
+	}
+}
+
+func TestGlibcPicksSlim(t *testing.T) {
+	res := run(t, load(t), model.Request{Libc: "glibc"})
+	if res.Pick.Image != "python:3.13-slim" || rejected(res, "python:3.13-alpine") != "libc" {
+		t.Fatalf("pick %v rejected %v", res.Pick.Image, res.Rejected)
+	}
+	if !strings.HasPrefix(res.Pick.Pinned, "python:3.13-slim@sha256:") {
+		t.Fatalf("not pinned: %s", res.Pick.Pinned)
+	}
+}
+
+func TestSameInputSameOutput(t *testing.T) {
+	s := load(t)
+	a, _ := json.Marshal(run(t, s, model.Request{}))
+	for i := 0; i < 20; i++ {
+		// Order in the data file must not matter either.
+		s.Images = append(s.Images[1:], s.Images[0])
+		if b, _ := json.Marshal(run(t, s, model.Request{})); string(a) != string(b) {
+			t.Fatalf("output changed:\n%s\n%s", a, b)
+		}
+	}
+}
+
+// small builds a clean image so each filter can be tested alone.
+func small(tag string, f func(*model.Image)) model.Image {
+	i := model.Image{Family: "python", Repo: "python", Tag: tag, Version: "3.13", Digest: "sha256:" + tag, OS: "debian",
+		Libc: "glibc", HasShell: true, Publisher: "official",
+		Platforms: []model.Platform{{Arch: "amd64", Digest: "sha256:amd64", SizeMB: 40, Created: "2026-12-20"}}}
+	if f != nil {
+		f(&i)
+	}
+	return i
+}
+
+func snap(images ...model.Image) model.Snapshot {
+	return model.Snapshot{CheckedAt: "2026-12-24T00:00:00Z", Images: images, Families: map[string]model.Family{
+		"python": {Repo: "python", Cycles: []model.Cycle{{Name: "3.13", EOL: "2029-10-31"}, {Name: "3.8", EOL: "2024-10-07"}}}}}
+}
+
+func TestFilters(t *testing.T) {
+	kev := func(fix bool) func(*model.Image) {
+		return func(i *model.Image) {
+			i.Platforms[0].Vulns = []model.Vuln{{ID: "CVE-2026-1", Severity: "HIGH", Fixable: fix}}
+		}
+	}
+	cases := []struct {
+		name string
+		mod  func(*model.Image)
+		req  model.Request
+		want string
+	}{
+		{"wrong arch", nil, model.Request{Arch: []string{"arm64"}}, "arch"},
+		{"one of two archs missing", nil, model.Request{Arch: []string{"amd64", "arm64"}}, "arch"},
+		{"wrong libc", nil, model.Request{Libc: "musl"}, "libc"},
+		{"wrong os", nil, model.Request{OS: "alpine"}, "os"},
+		{"ended", func(i *model.Image) { i.Version = "3.8" }, model.Request{Version: "3.8"}, "support"},
+		{"other version", nil, model.Request{Version: "3.12"}, "version"},
+		{"3.1 is not 3.13", nil, model.Request{Version: "3.1"}, "version"},
+		{"old distribution", func(i *model.Image) { i.OSEnded = true }, model.Request{}, "support"},
+		{"other variant", func(i *model.Image) { i.Variant = "fpm" }, model.Request{}, "variant"},
+		{"named variant", func(i *model.Image) { i.Variant = "fpm" }, model.Request{Variant: "FPM"}, ""},
+		{"variant alias", func(i *model.Image) { i.VariantNames = []string{"", "jdk"} }, model.Request{Variant: "jdk"}, ""},
+		{"publisher", func(i *model.Image) { i.Publisher = "community" }, model.Request{}, "publisher"},
+		{"too big", nil, model.Request{MaxSizeMB: 39}, "size"},
+		{"no shell", func(i *model.Image) { i.HasShell = false }, model.Request{NeedsShell: "yes"}, "shell"},
+		{"exploited with fix", kev(true), model.Request{}, "known-exploited"},
+		{"exploited without fix", kev(false), model.Request{}, ""},
+		{"patch version matches line", nil, model.Request{Version: "3.13.2"}, ""},
+		{"fits", nil, model.Request{MaxSizeMB: 40}, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := snap(small("x", c.mod))
+			s.KEV = []string{"CVE-2026-1"}
+			res := run(t, s, c.req)
+			if got := rejected(res, "python:x"); got != c.want {
+				t.Fatalf("filter = %q, want %q", got, c.want)
+			}
+			if c.want != "" && (res.Pick != nil || !strings.Contains(res.Message, c.want)) {
+				t.Fatalf("no clear message: pick %v, %q", res.Pick, res.Message)
+			}
+		})
+	}
+}
+
+func TestDefaultVersionPrefersLTS(t *testing.T) {
+	s := snap(small("26", func(i *model.Image) { i.Version = "26" }), small("27", func(i *model.Image) { i.Version = "27" }))
+	s.Families["python"] = model.Family{Cycles: []model.Cycle{{Name: "27", EOL: "2030-01-01", LTS: "2027-10-01"}, {Name: "26", EOL: "2029-04-30", LTS: "2026-10-28"}}}
+	if res := run(t, s, model.Request{}); res.Pick.Image != "python:26" {
+		t.Fatalf("picked %s", res.Pick.Image)
+	}
+	if res := run(t, s, model.Request{Version: "27"}); res.Pick.Image != "python:27" {
+		t.Fatalf("explicit version ignored: %s", res.Pick.Image)
+	}
+}
+
+func TestTiePrefersGlibcThenSize(t *testing.T) {
+	size := func(mb float64, libc string) func(*model.Image) {
+		return func(i *model.Image) { i.Platforms[0].SizeMB = mb; i.Libc = libc }
+	}
+	res := run(t, snap(small("musl", size(17, "musl")), small("b", size(30, "glibc")), small("a", size(25, "glibc"))), model.Request{})
+	got := []string{res.Pick.Image, res.RunnersUp[0].Image, res.RunnersUp[1].Image}
+	if !reflect.DeepEqual(got, []string{"python:a", "python:b", "python:musl"}) {
+		t.Fatalf("order = %v", got)
+	}
+}
+
+func TestScoreUsesWorstPlatform(t *testing.T) {
+	i := small("x", func(i *model.Image) {
+		i.Platforms = append(i.Platforms, model.Platform{Arch: "arm64", Digest: "sha256:arm64", SizeMB: 40, Created: "2026-12-20",
+			Vulns: []model.Vuln{{ID: "CVE-1", Severity: "CRITICAL", Fixable: true}}})
+	})
+	one := run(t, snap(i), model.Request{}).Pick
+	both := run(t, snap(i), model.Request{Arch: []string{"amd64", "arm64"}}).Pick
+	if both.Breakdown.Security >= one.Breakdown.Security || both.Vulns.Total != 1 {
+		t.Fatalf("one %+v both %+v", one, both)
+	}
+}
+
+func TestNormalize(t *testing.T) {
+	n, err := Normalize(model.Request{Family: " Python3 ", Arch: []string{"x86_64", "linux/arm64", "amd64"}})
+	if err != nil || n.Family != "python" || !reflect.DeepEqual(n.Arch, []string{"amd64", "arm64"}) ||
+		n.MaxCandidates != 5 || n.Priority != "security" || n.Libc != "any" {
+		t.Fatalf("%v %+v", err, n)
+	}
+	for _, bad := range []model.Request{{Libc: "bionic"}, {Priority: "fast"}, {NeedsShell: "maybe"}, {MaxCandidates: 11},
+		{MaxCandidates: -1}, {MaxSizeMB: -1}, {Sources: []string{"anyone"}}, {Arch: []string{"arm64; rm"}}, {Version: "3.13 && x"}, {Version: "latest"}, {Variant: "a b"}} {
+		if _, err := Normalize(bad); err == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+}
+
+func TestUnknownFamilyListsSupported(t *testing.T) {
+	for _, f := range []string{"", "cobol"} {
+		n, _ := Normalize(model.Request{Family: f})
+		if _, err := Recommend(load(t), n, asOf); err == nil || !strings.Contains(err.Error(), "python") {
+			t.Fatalf("err = %v", err)
+		}
+	}
+}
+
+func TestMaxCandidatesKeepsBest(t *testing.T) {
+	res := run(t, load(t), model.Request{MaxCandidates: 1})
+	if res.Pick.Image != "python:3.13-alpine" || len(res.RunnersUp) != 0 {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestVersionMessages(t *testing.T) {
+	s := snap(small("3.13", nil))
+	if m := run(t, s, model.Request{Version: "3.8"}).Message; !strings.Contains(m, "out of support since 2024-10-07") || !strings.Contains(m, "3.13") {
+		t.Fatal(m)
+	}
+	if m := run(t, s, model.Request{Version: "9.9"}).Message; !strings.Contains(m, "not a known release line") {
+		t.Fatal(m)
+	}
+}
+
+func TestNoSupportDate(t *testing.T) {
+	s := snap(small("x", nil))
+	s.Families["python"] = model.Family{Cycles: []model.Cycle{{Name: "3.13"}}}
+	res := run(t, s, model.Request{})
+	if res.Pick == nil || res.Pick.Breakdown.Support != 0 || !strings.Contains(strings.Join(res.Warnings, " "), "No support end date") {
+		t.Fatalf("%+v", res)
+	}
+	s.Families["python"] = model.Family{Cycles: []model.Cycle{{Name: "3.13", Ended: true}}}
+	if res := run(t, s, model.Request{}); rejected(res, "python:x") != "support" {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestDeprecatedFamily(t *testing.T) {
+	s := snap()
+	s.Families["python"] = model.Family{Deprecated: true, Alternatives: []string{"pypy"}}
+	if res := run(t, s, model.Request{}); res.Pick != nil || !strings.Contains(res.Message, "deprecated") || !strings.Contains(res.Message, "pypy") {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestUnscannableIsNeverClean(t *testing.T) {
+	s := snap()
+	s.Unsupported = []model.Unsupported{{Family: "python", Image: "python:x", Reason: "no packages"}}
+	res := run(t, s, model.Request{})
+	if res.Pick != nil || rejected(res, "python:x") != "cannot-check" || !strings.Contains(res.Message, "no packages") {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestOtherVariantsAndUnscannedVersions(t *testing.T) {
+	s := snap(small("3.13", nil), small("3.13-fpm", func(i *model.Image) { i.Variant = "fpm" }))
+	s.Families["python"] = model.Family{Cycles: append([]model.Cycle{{Name: "3.12", EOL: "2028-10-31"}}, s.Families["python"].Cycles...)}
+	if res := run(t, s, model.Request{Version: "3.13"}); res.Pick.Image != "python:3.13" || !reflect.DeepEqual(res.OtherVariants, []string{"fpm"}) {
+		t.Fatalf("%+v", res)
+	}
+	if m := run(t, s, model.Request{Version: "3.12"}).Message; !strings.Contains(m, "publishes no image") || !strings.Contains(m, "3.13") {
+		t.Fatal(m)
+	}
+}
+
+func TestUnversionedImages(t *testing.T) {
+	s := snap(small("latest", func(i *model.Image) { i.Version = "" }))
+	s.Families["python"] = model.Family{}
+	if res := run(t, s, model.Request{}); res.Pick == nil {
+		t.Fatalf("%+v", res)
+	}
+	if res := run(t, s, model.Request{Version: "3"}); res.Pick != nil {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestDefaultVersionIsOneThatWasScanned(t *testing.T) {
+	s := snap(small("3.13", nil))
+	s.Families["python"] = model.Family{Cycles: append([]model.Cycle{{Name: "4.0", EOL: "2035-01-01"}}, s.Families["python"].Cycles...)}
+	if res := run(t, s, model.Request{}); res.Pick == nil || res.Pick.Image != "python:3.13" {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestImageThatWasNotLookedUpIsNeverScored(t *testing.T) {
+	s := snap(small("x", func(i *model.Image) { i.Platforms[0].Digest = "" }))
+	if res := run(t, s, model.Request{}); res.Pick != nil || rejected(res, "python:x") != "cannot-check" {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestCandidates(t *testing.T) {
+	old := small("3.12", func(i *model.Image) { i.Version = "3.12" })
+	s := snap(old, small("3.13", nil), small("3.13-fpm", func(i *model.Image) { i.Variant = "fpm" }))
+	s.Families["python"] = model.Family{Cycles: append(s.Families["python"].Cycles, model.Cycle{Name: "3.12", EOL: "2028-10-31"})}
+	for version, want := range map[string][]string{"": {"3.13"}, "3.12": {"3.12"}, "3": {"3.13", "3.12"}, "4": nil} {
+		n, _ := Normalize(model.Request{Family: "python", Version: version})
+		var got []string
+		for _, i := range Candidates(s, WithVersion(s, n, asOf), asOf) {
+			got = append(got, i.Tag)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("version %q: %v, want %v", version, got, want)
+		}
+	}
+}
