@@ -78,3 +78,7 @@ There is no published data feed yet, so rebuild the scan yourself. This needs [T
 ```bash
 go test ./...
 ```
+
+## Licence
+
+Apache 2.0. See [LICENSE](LICENSE).

@@ -23,5 +23,5 @@ Scope: phases 1 and 2 of the design doc.
 - Live check drill: with the saved findings for two Python 3.15 images erased, OSV recovered all 108 CVEs in 2.2 seconds.
 - The doc does not set weights for the `balanced` and `size` presets. The values in the README are a first proposal.
 - Not done: trying the server in two real AI apps (phase 2 exit test).
-- Before publishing: choose a licence, and check redistribution terms for the Trivy and OSV data in data/snapshot.json.gz.
+- Before publishing: check redistribution terms for the Trivy and OSV data in data/snapshot.json.gz.
 - Next: phase 3, the scheduled scan job and signed data files.
