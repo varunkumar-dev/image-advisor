@@ -152,7 +152,9 @@ func Recommend(s model.Snapshot, r model.Request, asOf time.Time, extra map[stri
 	}
 	sort.Slice(res.Rejected, func(i, j int) bool { return res.Rejected[i].Image < res.Rejected[j].Image })
 	if len(kept) == 0 {
-		res.Message = nothingLeft(res.Rejected)
+		if res.Message = versionProblem(r, fam, asOf); res.Message == "" {
+			res.Message = nothingLeft(res.Rejected)
+		}
 		return res, nil
 	}
 	kept = rank(kept)
@@ -364,6 +366,27 @@ func better(a, b model.Scored) bool {
 		return a.SizeMB < b.SizeMB
 	}
 	return a.Image < b.Image
+}
+
+// versionProblem explains a requested version that is unknown or out of support.
+func versionProblem(r model.Request, f model.Family, asOf time.Time) string {
+	if r.Version == "" {
+		return ""
+	}
+	newest, lastEOL := defaultCycle(f, asOf), ""
+	for _, c := range f.Cycles {
+		if !inLine(r.Version, c.Name) {
+			continue
+		}
+		if !ended(c, asOf) {
+			return ""
+		}
+		lastEOL = max(lastEOL, c.EOL)
+	}
+	if lastEOL == "" {
+		return fmt.Sprintf("%s version %s is not a known release line. The recommended version is %s.", r.Family, r.Version, newest)
+	}
+	return fmt.Sprintf("%s version %s is out of support since %s. The recommended version is %s.", r.Family, r.Version, lastEOL, newest)
 }
 
 func nothingLeft(rej []model.Rejected) string {
