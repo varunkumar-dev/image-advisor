@@ -65,16 +65,20 @@ func TestParse(t *testing.T) {
 
 func TestSoftwareOfASystemPackageCountsOnce(t *testing.T) {
 	c, err := Parse([]byte(`{"packages":[
-		{"SPDXID":"deb","externalRefs":[{"referenceType":"purl","referenceLocator":"pkg:deb/ubuntu/gosu@1.14?os_name=ubuntu&os_version=26.10"}]},
+		{"SPDXID":"deb","supplier":"Person: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>","externalRefs":[{"referenceType":"purl","referenceLocator":"pkg:deb/ubuntu/gosu@1.14?os_name=ubuntu&os_version=26.10"}]},
+		{"SPDXID":"vendor","supplier":"Person: support@influxdb.com","externalRefs":[{"referenceType":"purl","referenceLocator":"pkg:deb/ubuntu/kapacitor@1.7.7-1?os_name=ubuntu&os_version=26.10"}]},
+		{"SPDXID":"go4","externalRefs":[{"referenceType":"purl","referenceLocator":"pkg:golang/stdlib@1.26.0"}]},
 		{"SPDXID":"go1","externalRefs":[{"referenceType":"purl","referenceLocator":"pkg:golang/stdlib@1.18.1"}]},
 		{"SPDXID":"go2","externalRefs":[{"referenceType":"purl","referenceLocator":"pkg:golang/stdlib@1.18.1"}]},
 		{"SPDXID":"go3","externalRefs":[{"referenceType":"purl","referenceLocator":"pkg:golang/stdlib@1.27.0"}]}],
 		"relationships":[
+		{"spdxElementId":"vendor","relationshipType":"OTHER","relatedSpdxElement":"go4"},
 		{"spdxElementId":"deb","relationshipType":"OTHER","relatedSpdxElement":"go1"},
 		{"spdxElementId":"go1","relationshipType":"OTHER","relatedSpdxElement":"SPDXRef-File-gosu"},
 		{"spdxElementId":"go2","relationshipType":"OTHER","relatedSpdxElement":"SPDXRef-File-gosu"},
 		{"spdxElementId":"go3","relationshipType":"OTHER","relatedSpdxElement":"SPDXRef-File-other"}]}`))
-	want := []model.Package{{Ecosystem: "Go", Name: "stdlib", Version: "1.27.0"}, {Ecosystem: "Ubuntu:26.10", Name: "gosu", Version: "1.14"}}
+	want := []model.Package{{Ecosystem: "Go", Name: "stdlib", Version: "1.26.0"}, {Ecosystem: "Go", Name: "stdlib", Version: "1.27.0"},
+		{Ecosystem: "Ubuntu:26.10", Name: "gosu", Version: "1.14"}, {Ecosystem: "Ubuntu:26.10", Name: "kapacitor", Version: "1.7.7-1"}}
 	if err != nil || !reflect.DeepEqual(c.Packages, want) {
 		t.Fatalf("%v %+v", err, c.Packages)
 	}

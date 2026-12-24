@@ -4,7 +4,7 @@ Tells your AI model which container image to use, based on current vulnerability
 
 It compares trusted images, removes the ones that do not fit, scores the rest and returns one pick pinned by digest, two runners-up and the evidence. It runs on your computer, with no account, key or hosted service.
 
-**Status:** early. It covers the [Docker Official Images](https://hub.docker.com/search?badges=official) on `amd64` and `arm64`, except those whose contents cannot be scanned reliably. See the [coverage list](COVERAGE.md).
+**Status:** early. It covers the current [Docker Official Images](https://hub.docker.com/search?badges=official) on `amd64` and `arm64`, except those listed under [Limits](#limits).
 
 ## Install
 
@@ -50,7 +50,7 @@ Filters run first: processor type, version, variant, support end date, libc, dis
 
 - An image with no published support end date is kept, but scores 0 for support and carries a warning.
 - An image Docker lists as deprecated is never recommended. The answer names the official alternatives.
-- An image whose contents cannot be scanned reliably is reported as such, never as clean.
+- An image whose contents cannot be checked reliably is reported as such, never as clean.
 
 The rest get a score out of 100:
 
@@ -64,29 +64,39 @@ The rest get a score out of 100:
 
 Images within 3 points of each other count as tied. glibc wins a tie, then the smaller download.
 
-## Data
+## Where the data comes from
 
-A saved scan is built into the program, with one file for each image name in `data/`. Each request also checks the registry, OSV and CISA's known-exploited list for changes since then. If a check fails, the answer says so.
+Nothing is scanned ahead of time and no image list is kept by hand. Each request looks things up at these public sources:
 
-- After 48 hours the answer warns that the scan is old.
-- After 7 days the tool refuses to answer unless you set `offline`.
+| Question | Source |
+| --- | --- |
+| Which images and versions exist? | [Docker's own list](https://github.com/docker-library/official-images) and deprecation notes |
+| What is inside an image, how big is it, when was it built? | The image registry, using the contents list Docker publishes with most images |
+| How long is it supported? | [endoflife.date](https://endoflife.date) |
+| Which vulnerabilities does it have? | [OSV](https://osv.dev) |
+| Is one being used in attacks? | [CISA's known-exploited list](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) |
 
-No image list is kept by hand. Each scan reads Docker's own list of Official Images, its deprecation notes, and the support dates on [endoflife.date](https://endoflife.date). For each image it scans the newest supported versions and their main variants, up to 12 builds. Python and Node keep every supported version.
+About a quarter of the images have no published contents list. For those, the tool downloads the image and makes the list itself with [Syft](https://github.com/anchore/syft), which is built in. It reads the files and never runs the image.
 
-There is no published data feed yet, so rebuild the scan yourself. This needs [Trivy](https://github.com/aquasecurity/trivy). Leave out `--family` to scan everything:
+Answers are kept in your user cache folder, or the folder in `IMAGE_ADVISOR_CACHE`. The contents of a digest never change, so they are looked up once. Vulnerabilities are looked up again after an hour. Files over 30 days old are removed.
 
-```bash
-./image-advisor scan --out data --family python,postgres
-```
+A first request usually takes 5 to 15 seconds, and a repeat under a second. A large image without a contents list can take a minute or more. An AI app then gets an answer without that image, and the next request finds it ready.
 
-Then rebuild the program, or point it at the folder with `--data data`. `--data` and `IMAGE_ADVISOR_DATA` also accept an `https` address that serves the same folder; files are downloaded when first needed and checked against the index.
+If a source cannot be reached:
+
+- The answer uses its last saved data and says how old it is. Over 7 days old, the tool refuses to answer unless you set `offline`.
+- An image that could not be looked up is listed as such. It is never shown as clean.
+
+`offline` uses only what earlier requests saved.
 
 ## Limits
 
-- Programs compiled from source inside an image, such as the Python interpreter or Redis, are not seen by the scanner, so their own vulnerabilities can be missing.
-- OSV does not cover Amazon Linux, Oracle Linux or Red Hat packages, so the live check cannot find new vulnerabilities in them. The answer warns about this.
+- OSV has too little data on Oracle Linux, Amazon Linux, Red Hat and Photon. Images built on them are reported as "cannot be checked". This affects `mysql`, `percona`, `elasticsearch`, `kibana`, `logstash`, `amazonlinux`, `oraclelinux`, `photon` and the default `amazoncorretto`, among others.
+- Debian testing and other unreleased distributions cannot be checked either.
+- Programs compiled from source inside an image, such as the Python interpreter or Redis, are often missing from contents lists, so their own vulnerabilities can be missing too.
+- OSV can lag behind on some PHP packages, so recent vulnerabilities in images such as `nextcloud` can be missing.
 - Alpine and Debian report unfixed vulnerabilities differently, so scores across the two are not a fair comparison. The answer warns about this.
-- Vulnerabilities found by the live check take their severity from OSV, which can rate them higher than the scan does.
+- At most 12 images are compared for one request, newest version first. The answer says when there were more.
 - The tool does not build or test your app. The calling model should do that with the pick.
 
 ## Test
@@ -95,11 +105,7 @@ Then rebuild the program, or point it at the folder with `--data data`. `--data`
 go test ./...
 ```
 
-After a scan, refresh the coverage list:
-
-```bash
-go run . list --data data > COVERAGE.md
-```
+The tests use imitations of the public sources, so they need no network.
 
 ## Licence
 
