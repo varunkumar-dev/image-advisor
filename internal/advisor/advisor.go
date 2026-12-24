@@ -87,7 +87,7 @@ func (a *Advisor) Recommend(ctx context.Context, req model.Request) (model.Resul
 	if err != nil {
 		return model.Result{}, err
 	}
-	s.CheckedAt = now.Format(time.RFC3339)
+	r = engine.WithVersion(s, r, asOf)
 	var notes []string
 	if s.KEV == nil {
 		notes = append(notes, "CISA's known-exploited list could not be read, so images with such vulnerabilities were not removed.")
@@ -95,6 +95,7 @@ func (a *Advisor) Recommend(ctx context.Context, req model.Request) (model.Resul
 	if !s.Families[r.Family].Deprecated {
 		notes = append(notes, a.lookInside(ctx, &s, r, support, asOf, ev)...)
 	}
+	s.CheckedAt = a.Now().UTC().Format(time.RFC3339)
 	res, err := engine.Recommend(s, r, asOf)
 	if err != nil {
 		return res, err

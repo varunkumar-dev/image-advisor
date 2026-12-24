@@ -187,3 +187,27 @@ func (e ended) Support(ctx context.Context) (map[string][]model.Cycle, cache.Inf
 	m["alpine"] = []model.Cycle{{Name: "3.25", EOL: "2020-11-01"}}
 	return m, i, err
 }
+
+// two adds an older supported version, 3.12.
+type two struct{ *live.Client }
+
+func (o two) Library(ctx context.Context) (map[string]string, cache.Info, error) {
+	m, i, err := o.Client.Library(ctx)
+	m["python"] += "\nTags: 3.12.9, 3.12\nArchitectures: amd64\n"
+	return m, i, err
+}
+
+func (o two) Support(ctx context.Context) (map[string][]model.Cycle, cache.Info, error) {
+	m, i, err := o.Client.Support(ctx)
+	m["python"] = append(m["python"], model.Cycle{Name: "3.12", EOL: "2098-01-01"})
+	return m, i, err
+}
+
+func TestDefaultVersionStaysWhenItCannotBeChecked(t *testing.T) {
+	w := livetest.New(t)
+	w.Down("osv", true)
+	res, err := advise(two{w.Client(t.TempDir())}).Recommend(ctx, model.Request{Family: "python"})
+	if err != nil || res.Pick != nil || len(res.Rejected) != 3 || reason(res, "python:3.12") != "" || !strings.Contains(res.Message, "cannot be checked") {
+		t.Fatalf("%v %+v", err, res)
+	}
+}
