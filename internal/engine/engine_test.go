@@ -232,3 +232,13 @@ func TestMaxCandidatesKeepsBest(t *testing.T) {
 		t.Fatalf("%+v", res)
 	}
 }
+
+func TestVersionMessages(t *testing.T) {
+	s := snap(small("3.13", nil))
+	if m := run(t, s, model.Request{Version: "3.8"}).Message; !strings.Contains(m, "out of support since 2024-10-07") || !strings.Contains(m, "3.13") {
+		t.Fatal(m)
+	}
+	if m := run(t, s, model.Request{Version: "9.9"}).Message; !strings.Contains(m, "not a known release line") {
+		t.Fatal(m)
+	}
+}
