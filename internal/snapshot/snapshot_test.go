@@ -89,3 +89,10 @@ func TestStaticBinaryImage(t *testing.T) {
 		t.Fatalf("%v %+v", err, got)
 	}
 }
+
+func TestDebianTestingIsNotClean(t *testing.T) {
+	in := `{"Metadata":{"OS":{"Family":"debian","Name":"forky/sid"}},"Results":[{"Class":"os-pkgs","Type":"debian","Packages":[{"Name":"acl","Version":"2.4.0-1"}]}]}`
+	if _, err := parseTrivy([]byte(in)); !errors.Is(err, errUnsupported) {
+		t.Fatalf("Debian testing was accepted: %v", err)
+	}
+}
