@@ -148,7 +148,7 @@ func Recommend(s model.Snapshot, r model.Request, asOf time.Time) (model.Result,
 	}
 
 	want := WithVersion(s, r, asOf).Version
-	var kept []model.Scored
+	var fit []model.Image
 	for _, img := range s.Images {
 		if img.Family != r.Family {
 			continue
@@ -157,7 +157,18 @@ func Recommend(s model.Snapshot, r model.Request, asOf time.Time) (model.Result,
 			res.Rejected = append(res.Rejected, model.Rejected{Image: img.Ref(), Filter: filter, Reason: reason})
 			continue
 		}
-		kept = append(kept, score(img, s, r.Arch, presets[r.Priority], asOf))
+		fit = append(fit, img)
+	}
+	// Debian and Ubuntu list vulnerabilities that have no fix, but Alpine and
+	// others mostly do not. Counting them would punish the more open ones.
+	unfixed := unfixedWeight
+	mixed := slices.ContainsFunc(fit, func(i model.Image) bool { return i.OS != fit[0].OS })
+	if mixed {
+		unfixed = 0
+	}
+	var kept []model.Scored
+	for _, img := range fit {
+		kept = append(kept, score(img, s, r.Arch, presets[r.Priority], unfixed, asOf))
 	}
 	for _, u := range s.Unsupported {
 		if u.Family == r.Family {
@@ -181,7 +192,7 @@ func Recommend(s model.Snapshot, r model.Request, asOf time.Time) (model.Result,
 	n := min(2, len(rest))
 	res.RunnersUp = append(res.RunnersUp, rest[:n]...)
 	res.OtherCompared = append(res.OtherCompared, rest[n:]...)
-	res.Warnings = append(res.Warnings, warnings(kept, r)...)
+	res.Warnings = append(res.Warnings, warnings(kept, mixed, r)...)
 	res.NextSteps = nextSteps(res)
 	return res, nil
 }
@@ -354,7 +365,7 @@ func reject(i model.Image, s model.Snapshot, f model.Family, r model.Request, wa
 	return "", ""
 }
 
-func score(i model.Image, s model.Snapshot, archs []string, w weights, asOf time.Time) model.Scored {
+func score(i model.Image, s model.Snapshot, archs []string, w weights, unfixed float64, asOf time.Time) model.Scored {
 	out := model.Scored{Image: i.Ref(), Pinned: i.Pinned(), Variant: variantName(i.Variant), OS: i.OS + " " + i.OSVersion, Libc: i.Libc, HasShell: i.HasShell}
 	worst := -1.0
 	for _, a := range archs {
@@ -377,7 +388,7 @@ func score(i model.Image, s model.Snapshot, archs []string, w weights, asOf time
 					sum.FixableCritHigh++
 				}
 			} else {
-				pts *= unfixedWeight
+				pts *= unfixed
 			}
 			if slices.Contains(s.KEV, v.ID) {
 				sum.KnownExploited = append(sum.KnownExploited, v.ID)
@@ -511,14 +522,11 @@ func nothingLeft(res model.Result) string {
 	return msg
 }
 
-func warnings(kept []model.Scored, r model.Request) []string {
+func warnings(kept []model.Scored, mixed bool, r model.Request) []string {
 	var out []string
 	pick := kept[0]
-	for _, k := range kept[1:] {
-		if strings.Fields(k.OS)[0] != strings.Fields(pick.OS)[0] {
-			out = append(out, "The compared images use different Linux distributions, which report unfixed vulnerabilities differently, so their counts are not directly comparable.")
-			break
-		}
+	if mixed {
+		out = append(out, "The compared images use different Linux distributions, and not all of them list vulnerabilities that have no fix. So those do not affect the scores, unless they are being used in attacks, and the totals are not directly comparable.")
 	}
 	if pick.Libc == "musl" && r.Libc == "any" {
 		out = append(out, "The pick uses musl, not glibc. Some prebuilt packages do not support musl; if the build fails, use a glibc runner-up.")
