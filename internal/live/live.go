@@ -258,6 +258,17 @@ func (c *Client) contents(ctx context.Context, repo, digest, arch string) (Conte
 		}
 	}
 
+	// The list is read alongside the image's own details, to save time.
+	var doc []byte
+	var docErr error
+	docRead := make(chan struct{})
+	go func() {
+		defer close(docRead)
+		if record.Hex != "" {
+			doc, docErr = published(idx, record)
+		}
+	}()
+
 	im, err := idx.Image(image)
 	if err != nil {
 		return p, err
@@ -276,11 +287,8 @@ func (c *Client) contents(ctx context.Context, repo, digest, arch string) (Conte
 	}
 	p.Platform.Digest, p.Platform.SizeMB, p.Platform.Created = image.String(), float64(size/1e5)/10, created(cfg)
 
-	var doc []byte
-	if record.Hex != "" {
-		if doc, err = published(idx, record); err != nil {
-			return p, err
-		}
+	if <-docRead; docErr != nil {
+		return p, docErr
 	}
 	if doc == nil {
 		if doc, err = c.Generate(ctx, repo+"@"+p.Platform.Digest); err != nil {
