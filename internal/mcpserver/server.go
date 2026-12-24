@@ -17,8 +17,9 @@ const instructions = `Call recommend_image before writing or changing a FROM lin
 // Input is the tool's arguments.
 type Input struct {
 	UseCase       string   `json:"use_case" jsonschema:"what the image is for, in plain words; repeated back in the answer and never sent anywhere"`
-	Family        string   `json:"family,omitempty" jsonschema:"image family, such as python or node; if unsure leave it out and the answer lists the supported families"`
+	Family        string   `json:"family,omitempty" jsonschema:"Docker Official Image name, such as python, postgres or nginx; for Java use eclipse-temurin; if unsure leave it out and the answer lists all names"`
 	Version       string   `json:"version,omitempty" jsonschema:"runtime version such as 3.13; leave it out for the newest supported version"`
+	Variant       string   `json:"variant,omitempty" jsonschema:"kind of build, such as jre for running Java, fpm for PHP-FPM or management for RabbitMQ; leave it out for the default; the answer lists the others in other_variants"`
 	Arch          []string `json:"arch,omitempty" jsonschema:"processor types the image must support, such as amd64 or arm64; default amd64"`
 	Libc          string   `json:"libc,omitempty" jsonschema:"glibc, musl or any (default); choose glibc if the project has prebuilt binaries that need it"`
 	OS            string   `json:"os,omitempty" jsonschema:"limit to one distribution, such as debian or alpine; default any"`
@@ -38,7 +39,7 @@ func New(a advisor.Advisor, version string) *mcp.Server {
 		Name:  "recommend_image",
 		Title: "Recommend a container image",
 		Description: "Recommends one container image, pinned by digest, with two runners-up and the evidence: vulnerabilities, size, rebuild date and support end date. " +
-			"Use it whenever a base image or service image is needed. Supported families: " + strings.Join(a.Families(), ", ") + ".",
+			"Use it whenever a base image or service image is needed. Covers Docker Official Images: " + strings.Join(a.Data.Names(), ", ") + ".",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &open},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in Input) (*mcp.CallToolResult, model.Result, error) {
 		res, err := a.Recommend(ctx, model.Request(in))

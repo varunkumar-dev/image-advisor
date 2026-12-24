@@ -2,7 +2,7 @@
 package model
 
 // SchemaVersion is the snapshot format this build reads and writes.
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 // Snapshot is a saved scan of the trusted image list.
 type Snapshot struct {
@@ -12,30 +12,57 @@ type Snapshot struct {
 	Families    map[string]Family `json:"families"`
 	KEV         []string          `json:"kev"` // known-exploited CVEs present in Images
 	Images      []Image           `json:"images"`
+	Unsupported []Unsupported     `json:"unsupported,omitempty"`
+}
+
+// Unsupported is a listed image that could not be scanned reliably. It is kept
+// so that nobody mistakes it for a clean one.
+type Unsupported struct {
+	Family string `json:"family"`
+	Image  string `json:"image"`
+	Reason string `json:"reason"`
 }
 
 // Family describes one image family, such as python.
 type Family struct {
 	Repo   string  `json:"repo"`
 	Cycles []Cycle `json:"cycles"` // newest first
+	// DefaultVariant is used when a request names none.
+	DefaultVariant string   `json:"default_variant,omitempty"`
+	Deprecated     bool     `json:"deprecated,omitempty"`
+	Alternatives   []string `json:"alternatives,omitempty"`
 }
 
 // Cycle is a release line, such as 3.13.
 type Cycle struct {
 	Name string `json:"name"`
-	EOL  string `json:"eol"`           // YYYY-MM-DD
+	EOL  string `json:"eol,omitempty"` // YYYY-MM-DD, empty when none is published
 	LTS  string `json:"lts,omitempty"` // YYYY-MM-DD the line became long-term support
+	// Ended marks a line that is out of support with no published date.
+	Ended bool `json:"ended,omitempty"`
 }
+
+// Over reports whether support has ended by the given YYYY-MM-DD date.
+func (c Cycle) Over(today string) bool { return c.Ended || (c.EOL != "" && c.EOL <= today) }
 
 // Image is one scanned tag.
 type Image struct {
-	Family    string     `json:"family"`
-	Repo      string     `json:"repo"`
-	Tag       string     `json:"tag"`
-	Version   string     `json:"version"`
-	Digest    string     `json:"digest"` // index digest, covers every platform
-	OS        string     `json:"os"`
-	OSVersion string     `json:"os_version"`
+	Family  string `json:"family"`
+	Repo    string `json:"repo"`
+	Tag     string `json:"tag"`
+	Version string `json:"version"`
+	Variant string `json:"variant,omitempty"` // such as jre or fpm; empty for the plain image
+	// VariantNames are all the names Docker gives this variant.
+	VariantNames []string `json:"variant_names,omitempty"`
+	Digest       string   `json:"digest"` // index digest, covers every platform
+	OS           string   `json:"os"`
+	OSVersion    string   `json:"os_version"`
+	// OSEnded marks a distribution release that is out of support, so its
+	// vulnerability data is no longer complete.
+	OSEnded bool `json:"os_ended,omitempty"`
+	// OSLive is true when OSV covers the distribution, so the live check can
+	// find new vulnerabilities in it.
+	OSLive    bool       `json:"os_live"`
 	Libc      string     `json:"libc"` // glibc or musl
 	HasShell  bool       `json:"has_shell"`
 	Publisher string     `json:"publisher"` // official, verified or community
@@ -80,6 +107,7 @@ type Request struct {
 	UseCase       string   `json:"use_case"`
 	Family        string   `json:"family,omitempty"`
 	Version       string   `json:"version,omitempty"`
+	Variant       string   `json:"variant,omitempty"`
 	Arch          []string `json:"arch,omitempty"`
 	Libc          string   `json:"libc,omitempty"`
 	OS            string   `json:"os,omitempty"`
@@ -98,6 +126,7 @@ type Result struct {
 	RunnersUp     []Scored   `json:"runners_up"`
 	OtherCompared []Scored   `json:"other_compared"`
 	Rejected      []Rejected `json:"rejected"`
+	OtherVariants []string   `json:"other_variants"`
 	Message       string     `json:"message,omitempty"`
 	Freshness     Freshness  `json:"freshness"`
 	Warnings      []string   `json:"warnings"`
@@ -108,12 +137,13 @@ type Result struct {
 type Scored struct {
 	Image     string      `json:"image"`
 	Pinned    string      `json:"pinned"`
+	Variant   string      `json:"variant"`
 	OS        string      `json:"os"`
 	Libc      string      `json:"libc"`
 	HasShell  bool        `json:"has_shell"`
 	SizeMB    float64     `json:"size_mb"`
 	Rebuilt   string      `json:"rebuilt"`
-	Supported string      `json:"supported_until"`
+	Supported string      `json:"supported_until,omitempty"`
 	Score     float64     `json:"score"`
 	Breakdown Breakdown   `json:"breakdown"`
 	Vulns     VulnSummary `json:"vulnerabilities"`

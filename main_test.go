@@ -117,3 +117,23 @@ func TestMCPServerOverStdio(t *testing.T) {
 		t.Fatalf("a missing family should list the supported ones: %+v", bad)
 	}
 }
+
+func TestCoverage(t *testing.T) {
+	img := model.Image{Family: "x", Version: "1"}
+	bad := []model.Unsupported{{Family: "x", Image: "x:2", Reason: "no data"}}
+	fam := func(f model.Family) map[string]model.Family { return map[string]model.Family{"x": f} }
+	for _, c := range []struct {
+		s            model.Snapshot
+		status, note string
+	}{
+		{model.Snapshot{Families: fam(model.Family{Cycles: []model.Cycle{{Name: "1", EOL: "2030-01-01"}}}), Images: []model.Image{img}}, "supported", "versions 1"},
+		{model.Snapshot{Families: fam(model.Family{}), Images: []model.Image{img}, Unsupported: bad}, "partly supported", "versions 1; no support dates published; `2`: no data"},
+		{model.Snapshot{Families: fam(model.Family{}), Unsupported: bad}, "not supported yet", "no data"},
+		{model.Snapshot{Families: fam(model.Family{Deprecated: true, Alternatives: []string{"y"}})}, "deprecated", "y"},
+		{model.Snapshot{Families: fam(model.Family{})}, "no Linux build", ""},
+	} {
+		if status, note := coverage(c.s, "x"); status != c.status || note != c.note {
+			t.Errorf("got %q %q, want %q %q", status, note, c.status, c.note)
+		}
+	}
+}
