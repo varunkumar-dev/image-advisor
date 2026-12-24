@@ -1,14 +1,10 @@
-// Package data embeds the trusted image list and the latest saved scan.
+// Package data holds the saved scan that is built into the program: one file
+// for each image family and an index.
 package data
 
-import _ "embed"
+import "embed"
 
-// Catalog is the trusted image list.
+// Files is the data folder.
 //
-//go:embed catalog.json
-var Catalog []byte
-
-// Snapshot is the saved scan, gzipped JSON.
-//
-//go:embed snapshot.json.gz
-var Snapshot []byte
+//go:embed index.json images/*
+var Files embed.FS

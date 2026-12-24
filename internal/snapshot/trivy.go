@@ -2,6 +2,7 @@ package snapshot
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -13,7 +14,10 @@ import (
 
 type trivyReport struct {
 	Metadata struct {
-		OS struct{ Family, Name string }
+		OS struct {
+			Family, Name string
+			EOSL         bool
+		}
 	}
 	Results []struct {
 		Class, Type string
@@ -32,17 +36,23 @@ type trivyPackage struct {
 }
 
 type scanned struct {
-	os, osVersion string
-	shell         bool
-	packages      []model.Package
-	vulns         []model.Vuln
+	os, osVersion, libc string
+	osEnded, osLive     bool
+	shell               bool
+	packages            []model.Package
+	vulns               []model.Vuln
 }
 
-var languages = map[string]string{"python-pkg": "PyPI", "node-pkg": "npm", "gobinary": "Go", "jar": "Maven"}
+// errUnsupported marks images whose scan would be incomplete, which could make
+// them look clean when they are not.
+var errUnsupported = errors.New("cannot be scanned reliably")
+
+var languages = map[string]string{"python-pkg": "PyPI", "node-pkg": "npm", "gobinary": "Go", "rustbinary": "crates.io", "jar": "Maven",
+	"gemspec": "RubyGems", "composer": "Packagist", "composer-vendor": "Packagist", "nuget": "NuGet", "dotnet-core": "NuGet"}
 
 // Containers use the host's kernel, so kernel header packages do not matter.
 func kernelHeaders(name string) bool {
-	return strings.HasPrefix(name, "linux-libc-dev") || name == "linux-headers"
+	return strings.HasPrefix(name, "linux-libc-dev") || name == "linux-headers" || name == "kernel-headers"
 }
 
 func parseTrivy(b []byte) (scanned, error) {
@@ -50,11 +60,21 @@ func parseTrivy(b []byte) (scanned, error) {
 	if err := json.Unmarshal(b, &r); err != nil {
 		return scanned{}, fmt.Errorf("read Trivy report: %w", err)
 	}
-	out := scanned{os: r.Metadata.OS.Family, osVersion: r.Metadata.OS.Name}
+	out := scanned{os: r.Metadata.OS.Family, osVersion: r.Metadata.OS.Name, osEnded: r.Metadata.OS.EOSL, libc: "glibc"}
+	if out.os == "none" {
+		out.os = ""
+	}
+	if out.os == "alpine" {
+		out.libc = "musl"
+	}
+	if out.os == "" && onlyBinaries(r) {
+		out.os, out.libc = "scratch", "none"
+	}
 	eco, err := ecosystem(out.os, out.osVersion)
 	if err != nil {
 		return out, err
 	}
+	out.osLive = eco != "" || out.os == "scratch"
 	pkgs := map[model.Package]bool{}
 	vulns := map[string]model.Vuln{}
 	osPackages := 0
@@ -65,7 +85,7 @@ func parseTrivy(b []byte) (scanned, error) {
 				if slices.Contains([]string{"bash", "dash", "busybox"}, p.Name) {
 					out.shell = true
 				}
-				if !kernelHeaders(p.Name) {
+				if eco != "" && !kernelHeaders(p.Name) {
 					pkgs[osPackage(eco, p)] = true
 				}
 			} else if e, ok := languages[res.Type]; ok && p.Version != "" {
@@ -86,9 +106,9 @@ func parseTrivy(b []byte) (scanned, error) {
 			vulns[v.VulnerabilityID] = o
 		}
 	}
-	if osPackages == 0 {
+	if osPackages == 0 && out.os != "scratch" {
 		// An image with no readable packages would otherwise look perfectly clean.
-		return out, fmt.Errorf("no operating system packages found")
+		return out, fmt.Errorf("%w: no system packages found", errUnsupported)
 	}
 	for p := range pkgs {
 		out.packages = append(out.packages, p)
@@ -121,14 +141,52 @@ func osPackage(eco string, p trivyPackage) model.Package {
 	return model.Package{Ecosystem: eco, Name: name, Version: version}
 }
 
-// ecosystem is OSV's name for a distribution release.
-func ecosystem(os, version string) (string, error) {
-	parts := strings.Split(version, ".")
-	switch {
-	case os == "debian" && parts[0] != "":
-		return "Debian:" + parts[0], nil
-	case os == "alpine" && len(parts) >= 2:
-		return "Alpine:v" + parts[0] + "." + parts[1], nil
+// onlyBinaries reports whether the image has no known distribution and holds
+// just Go or Rust programs, which carry their own package lists.
+func onlyBinaries(r trivyReport) bool {
+	found := false
+	for _, res := range r.Results {
+		if len(res.Packages) == 0 {
+			continue
+		}
+		if res.Type != "gobinary" && res.Type != "rustbinary" {
+			return false
+		}
+		found = true
 	}
-	return "", fmt.Errorf("unsupported operating system %q %q", os, version)
+	return found
+}
+
+// ecosystem is OSV's name for a distribution release, or "" when Trivy can scan
+// the distribution but OSV does not cover it.
+func ecosystem(os, version string) (string, error) {
+	major, rest, _ := strings.Cut(version, ".")
+	minor, _, _ := strings.Cut(rest, ".")
+	switch os {
+	case "scratch", "redhat", "oracle", "amazon":
+		return "", nil
+	case "debian":
+		if major != "" {
+			return "Debian:" + major, nil
+		}
+	case "rocky":
+		return "Rocky Linux:" + major, nil
+	case "alma":
+		return "AlmaLinux:" + major, nil
+	case "alpine":
+		if minor != "" {
+			return "Alpine:v" + major + "." + minor, nil
+		}
+	case "photon":
+		return "Photon OS:" + version, nil
+	case "ubuntu":
+		if y, err := strconv.Atoi(major); err == nil && y%2 == 0 && minor == "04" {
+			return "Ubuntu:" + major + ".04:LTS", nil
+		}
+		return "Ubuntu:" + version, nil
+	}
+	if os == "" {
+		return "", fmt.Errorf("%w: its Linux distribution is not recognised", errUnsupported)
+	}
+	return "", fmt.Errorf("%w: there is no vulnerability data for %s %s", errUnsupported, os, version)
 }

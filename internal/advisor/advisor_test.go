@@ -11,6 +11,7 @@ import (
 
 	"github.com/varunkumar-dev/image-advisor/internal/model"
 	"github.com/varunkumar-dev/image-advisor/internal/snapshot"
+	"github.com/varunkumar-dev/image-advisor/internal/store"
 )
 
 type fake struct {
@@ -42,7 +43,7 @@ func setup(t *testing.T, l Live, now string) Advisor {
 		s.Images[i].Platforms[0].Digest = s.Images[i].Tag
 	}
 	at, _ := time.Parse(time.RFC3339, now)
-	return Advisor{Data: s, Live: l, Now: func() time.Time { return at }}
+	return Advisor{Data: store.Single{Data: s}, Live: l, Now: func() time.Time { return at }}
 }
 
 const sameDay = "2026-12-24T18:00:00Z"
@@ -104,5 +105,25 @@ func TestDataAge(t *testing.T) {
 func TestOfflineNeverCallsOut(t *testing.T) {
 	if _, err := setup(t, nil, sameDay).Recommend(context.Background(), model.Request{Family: "python", Offline: true}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestUncoveredDistributionIsNamed(t *testing.T) {
+	a := setup(t, fake{osvErr: errors.New("must not be called")}, sameDay)
+	d := a.Data.(store.Single).Data
+	for i := range d.Images {
+		d.Images[i].OSLive = false
+	}
+	res, err := a.Recommend(context.Background(), model.Request{Family: "python"})
+	if err != nil || !strings.Contains(strings.Join(res.Warnings, " "), "OSV does not cover") {
+		t.Fatalf("%v %v", err, res.Warnings)
+	}
+}
+
+func TestUnknownFamily(t *testing.T) {
+	for _, f := range []string{"", "cobol"} {
+		if _, err := setup(t, fake{}, sameDay).Recommend(context.Background(), model.Request{Family: f}); err == nil || !strings.Contains(err.Error(), "python") {
+			t.Fatalf("%q: %v", f, err)
+		}
 	}
 }

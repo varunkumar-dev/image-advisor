@@ -6,12 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"sort"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/varunkumar-dev/image-advisor/internal/engine"
 	"github.com/varunkumar-dev/image-advisor/internal/model"
+	"github.com/varunkumar-dev/image-advisor/internal/store"
 )
 
 const (
@@ -29,7 +30,7 @@ type Live interface {
 
 // Advisor answers requests.
 type Advisor struct {
-	Data model.Snapshot
+	Data store.Store
 	Live Live
 	Now  func() time.Time
 }
@@ -37,23 +38,23 @@ type Advisor struct {
 // ErrStale means the saved scan is too old to give advice from.
 var ErrStale = errors.New("the saved scan is more than 7 days old; update image-advisor or its scan data, or set offline to use it anyway")
 
-// Families lists the supported families.
-func (a Advisor) Families() []string {
-	out := make([]string, 0, len(a.Data.Families))
-	for f := range a.Data.Families {
-		out = append(out, f)
-	}
-	sort.Strings(out)
-	return out
-}
-
 // Recommend answers one request.
 func (a Advisor) Recommend(ctx context.Context, req model.Request) (model.Result, error) {
 	r, err := engine.Normalize(req)
 	if err != nil {
 		return model.Result{}, err
 	}
-	scanned, err := time.Parse(time.RFC3339, a.Data.GeneratedAt)
+	data, err := a.Data.Family(ctx, r.Family)
+	if errors.Is(err, store.ErrUnknown) {
+		if r.Family == "" {
+			return model.Result{}, fmt.Errorf("family is missing; choose one of: %s", strings.Join(a.Data.Names(), ", "))
+		}
+		return model.Result{}, fmt.Errorf("%q is not a Docker Official Image this tool knows; choose one of: %s", r.Family, strings.Join(a.Data.Names(), ", "))
+	}
+	if err != nil {
+		return model.Result{}, err
+	}
+	scanned, err := time.Parse(time.RFC3339, data.GeneratedAt)
 	if err != nil {
 		return model.Result{}, fmt.Errorf("scan data has no valid date: %w", err)
 	}
@@ -64,15 +65,18 @@ func (a Advisor) Recommend(ctx context.Context, req model.Request) (model.Result
 		return model.Result{}, ErrStale
 	}
 
-	res, err := engine.Recommend(a.Data, r, asOf, nil)
+	res, err := engine.Recommend(data, r, asOf, nil)
 	if err != nil {
 		return res, err
 	}
 	var notes, checked []string
+	if res.Pick == nil {
+		return res, nil
+	}
 	if r.Offline {
-		notes = append(notes, fmt.Sprintf("Offline: only saved data was used, scanned at %s.", a.Data.GeneratedAt))
+		notes = append(notes, fmt.Sprintf("Offline: only saved data was used, scanned at %s.", data.GeneratedAt))
 	} else {
-		if res, notes, checked, err = a.withLive(ctx, r, asOf, res); err != nil {
+		if res, notes, checked, err = a.withLive(ctx, data, r, asOf, res); err != nil {
 			return res, err
 		}
 	}
@@ -89,11 +93,10 @@ func (a Advisor) Recommend(ctx context.Context, req model.Request) (model.Result
 
 // withLive repeats the ranking with live data. New findings can bring in an
 // image that was not checked yet, so it continues until every compared image is.
-func (a Advisor) withLive(ctx context.Context, r model.Request, asOf time.Time, res model.Result) (model.Result, []string, []string, error) {
+func (a Advisor) withLive(ctx context.Context, data model.Snapshot, r model.Request, asOf time.Time, res model.Result) (model.Result, []string, []string, error) {
 	ctx, cancel := context.WithTimeout(ctx, liveTimeout)
 	defer cancel()
 	var (
-		data    = a.Data
 		extra   = map[string][]model.Vuln{}
 		digests = map[string]string{}
 		done    = map[string]bool{}
@@ -142,7 +145,7 @@ func (a Advisor) withLive(ctx context.Context, r model.Request, asOf time.Time, 
 				mu.Unlock()
 			}()
 			for _, p := range img.Platforms {
-				if !slices.Contains(r.Arch, p.Arch) {
+				if !slices.Contains(r.Arch, p.Arch) || (!img.OSLive && len(p.Packages) == 0) {
 					continue
 				}
 				wg.Add(1)
@@ -169,7 +172,7 @@ func (a Advisor) withLive(ctx context.Context, r model.Request, asOf time.Time, 
 	}
 
 	checked, notes := []string{}, []string{}
-	since := " Saved data from " + a.Data.GeneratedAt + " was used."
+	since := " Saved data from " + data.GeneratedAt + " was used."
 	if len(done) > 0 && !failed["registry"] {
 		checked = append(checked, "registry")
 	} else if failed["registry"] {
@@ -186,6 +189,9 @@ func (a Advisor) withLive(ctx context.Context, r model.Request, asOf time.Time, 
 		notes = append(notes, "CISA's known-exploited list could not be checked."+since)
 	}
 	for _, ref := range compared(res) {
+		if i := images[ref]; !i.OSLive {
+			notes = append(notes, fmt.Sprintf("OSV does not cover %s packages, so %s shows only the ones known when it was scanned.", i.OS, ref))
+		}
 		if d := digests[ref]; d != "" && d != images[ref].Digest {
 			notes = append(notes, fmt.Sprintf("%s has a newer build that is not scanned yet. The answer uses the last scanned one.", ref))
 		}
