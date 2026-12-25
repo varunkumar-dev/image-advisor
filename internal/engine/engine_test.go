@@ -224,6 +224,33 @@ func TestSummary(t *testing.T) {
 	}
 }
 
+func TestWhy(t *testing.T) {
+	check := func(res model.Result, want string) {
+		t.Helper()
+		if res.Why != want {
+			t.Errorf("got  %q\nwant %q", res.Why, want)
+		}
+	}
+	s := load(t)
+	const clear = "python:3.13-slim scored 22.3 points more than the next best, python:3.13, mainly because its vulnerabilities cost it fewer points."
+	check(run(t, s, model.Request{Libc: "glibc"}), clear)
+	// Images left out of the answer were still compared.
+	check(run(t, s, model.Request{Libc: "glibc", MaxCandidates: 1}), clear)
+
+	tied := run(t, s, model.Request{})
+	if tied.Tiebreaker == "" {
+		t.Fatal("no tie")
+	}
+	check(tied, tied.Tiebreaker)
+
+	a := small("a", nil)
+	big := small("big", func(i *model.Image) { i.Platforms[0].SizeMB = 500 })
+	musl := small("musl", func(i *model.Image) { i.Libc = "musl" })
+	check(run(t, snap(a), model.Request{}), "python:a is the only image that fits the request.")
+	check(run(t, snap(a, musl), model.Request{Libc: "glibc"}), "python:a is the only image left. The other one was rejected for the reason below.")
+	check(run(t, snap(a, musl, big), model.Request{Libc: "glibc", MaxSizeMB: 100}), "python:a is the only image left. The other 2 were rejected for the reasons below.")
+}
+
 func TestScoreUsesWorstPlatform(t *testing.T) {
 	i := small("x", func(i *model.Image) {
 		i.Platforms = append(i.Platforms, model.Platform{Arch: "arm64", Digest: "sha256:arm64", SizeMB: 40, Created: "2026-12-20",
