@@ -40,11 +40,13 @@ var (
 	familyAliases = map[string]string{"python3": "python", "py": "python", "nodejs": "node", "node.js": "node",
 		"go": "golang", "java": "eclipse-temurin", "jdk": "eclipse-temurin", "jre": "eclipse-temurin", "temurin": "eclipse-temurin",
 		"postgresql": "postgres", "mongodb": "mongo", "mosquitto": "eclipse-mosquitto"}
-	archAliases = map[string]string{"x86_64": "amd64", "x64": "amd64", "aarch64": "arm64"}
-	archRE      = regexp.MustCompile(`^[a-z0-9_]{1,16}$`)
-	versionRE   = regexp.MustCompile(`^[0-9]{1,4}(\.[0-9]{1,4}){0,3}$`)
-	variantRE   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
-	osRE        = regexp.MustCompile(`^[a-z]{1,20}$`)
+	javaFamilies = []string{"amazoncorretto", "azul-zulu", "eclipse-temurin", "ibm-semeru-runtimes", "ibmjava", "openjdk", "sapmachine"}
+	archAliases  = map[string]string{"x86_64": "amd64", "x64": "amd64", "aarch64": "arm64"}
+	archRE       = regexp.MustCompile(`^[a-z0-9_]{1,16}$`)
+	versionRE    = regexp.MustCompile(`^[0-9]{1,4}(\.[0-9]{1,4}){0,3}$`)
+	variantRE    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	stuckRE      = regexp.MustCompile(`^([a-z][a-z._-]*?)[ :_-]?v?([0-9]+(?:\.[0-9]+)*)$`)
+	osRE         = regexp.MustCompile(`^[a-z]{1,20}$`)
 )
 
 // Normalize checks a request and fills in the defaults.
@@ -64,6 +66,7 @@ func Normalize(r model.Request) (model.Request, error) {
 		r.Family = a
 	}
 	r.Version = strings.TrimPrefix(clean(r.Version), "v")
+	r.Version = releaseLine(r.Family, r.Version)
 	if r.Version != "" && !versionRE.MatchString(r.Version) {
 		return r, fmt.Errorf("version must be a number such as 3.13; leave it empty for the newest supported version")
 	}
@@ -122,6 +125,29 @@ func Normalize(r model.Request) (model.Request, error) {
 		return r, fmt.Errorf("max_size_mb cannot be negative")
 	}
 	return r, nil
+}
+
+// releaseLine turns Java 8's older name, 1.8, into the one images use.
+func releaseLine(family, version string) string {
+	if slices.Contains(javaFamilies, family) && (version == "1.8" || strings.HasPrefix(version, "1.8.")) {
+		return "8"
+	}
+	return version
+}
+
+// SplitVersion separates a version stuck to a family name, so that java8 gives
+// eclipse-temurin and 8. It reports false when there is none.
+func SplitVersion(name string) (family, version string, ok bool) {
+	m := stuckRE.FindStringSubmatch(name)
+	if m == nil {
+		return "", "", false
+	}
+	family = m[1]
+	if a, ok := familyAliases[family]; ok {
+		family = a
+	}
+	version = releaseLine(family, m[2])
+	return family, version, versionRE.MatchString(version)
 }
 
 // Recommend filters and ranks the images of one family. The request must come
