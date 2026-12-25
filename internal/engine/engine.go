@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/varunkumar-dev/image-advisor/internal/model"
+	"github.com/varunkumar-dev/image-advisor/internal/official"
 )
 
 const (
@@ -179,11 +180,13 @@ func Recommend(s model.Snapshot, r model.Request, asOf time.Time) (model.Result,
 	sort.Slice(res.Rejected, func(i, j int) bool { return res.Rejected[i].Image < res.Rejected[j].Image })
 	if len(kept) == 0 {
 		if res.Message = versionProblem(s, r, fam, asOf); res.Message == "" {
-			res.Message = nothingLeft(res)
+			res.Message = nothingLeft(res, r, want)
 		}
 		return res, nil
 	}
 	kept = rank(kept)
+	res.Summary = summary(kept[0], s.KEV != nil)
+	res.Tiebreaker = tiebreaker(kept)
 	if len(kept) > r.MaxCandidates {
 		kept = kept[:r.MaxCandidates]
 	}
@@ -438,7 +441,7 @@ func rank(in []model.Scored) []model.Scored {
 	for len(left) > 0 {
 		best := 0
 		for i := range left {
-			if left[0].Score-left[i].Score < tieMargin+1e-9 && better(left[i], left[best]) {
+			if tie(left[0].Score, left[i].Score) && better(left[i], left[best]) {
 				best = i
 			}
 		}
@@ -447,6 +450,52 @@ func rank(in []model.Scored) []model.Scored {
 	}
 	return out
 }
+
+// summary puts the pick's vulnerabilities in words, because an empty list of
+// known-exploited ones is easily misread as no vulnerabilities at all.
+func summary(pick model.Scored, kevRead bool) string {
+	v := pick.Vulns
+	if v.Total == 0 {
+		return pick.Image + " has no known vulnerabilities."
+	}
+	noun := "vulnerabilities"
+	if v.Total == 1 {
+		noun = "vulnerability"
+	}
+	out := fmt.Sprintf("%s has %d known %s. ", pick.Image, v.Total, noun)
+	if v.Fixable == 0 {
+		out += "No update fixes any of them yet."
+	} else {
+		out += fmt.Sprintf("%d can be fixed by an update, including %d critical or high.", v.Fixable, v.FixableCritHigh)
+	}
+	switch {
+	case !kevRead:
+		return out + " Whether any are being used in attacks could not be checked."
+	case len(v.KnownExploited) > 0:
+		return out + " Known to be used in attacks: " + strings.Join(v.KnownExploited, ", ") + "."
+	}
+	return out + " None are known to be used in attacks."
+}
+
+// tiebreaker explains a pick that the score alone did not decide.
+func tiebreaker(ranked []model.Scored) string {
+	top := 0.0
+	for _, i := range ranked {
+		top = max(top, i.Score)
+	}
+	var tied []string
+	for _, i := range ranked[1:] {
+		if tie(top, i.Score) {
+			tied = append(tied, i.Image)
+		}
+	}
+	if len(tied) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Scores within %.0f points of the best count as a tie, which glibc wins, then the smaller download. That put %s ahead of %s.", tieMargin, ranked[0].Image, strings.Join(tied, ", "))
+}
+
+func tie(top, score float64) bool { return top-score < tieMargin+1e-9 }
 
 func better(a, b model.Scored) bool {
 	if (a.Libc == "glibc") != (b.Libc == "glibc") {
@@ -492,7 +541,22 @@ func versionProblem(s model.Snapshot, r model.Request, f model.Family, asOf time
 	return fmt.Sprintf("%s version %s is out of support since %s. The recommended version is %s.", r.Family, r.Version, lastEOL, newest)
 }
 
-func nothingLeft(res model.Result) string {
+// variantProblem explains a variant that no image of the wanted version has.
+func variantProblem(r model.Request, want string, have []string) string {
+	msg := fmt.Sprintf("No %s image has the variant %q.", strings.TrimSpace(r.Family+" "+want), variantName(r.Variant))
+	if name := official.WithoutDistribution(r.Variant); name != r.Variant {
+		msg += " Slim, Alpine and other distribution builds are not variants. They are already compared within each one, so "
+		if name == "" {
+			msg += "leave variant out."
+		} else {
+			msg += fmt.Sprintf("ask for %q.", name)
+		}
+		msg += " To allow only one distribution, set os."
+	}
+	return msg + " Available variants: " + strings.Join(have, ", ") + "."
+}
+
+func nothingLeft(res model.Result, r model.Request, want string) string {
 	rej := res.Rejected
 	if len(rej) == 0 {
 		return "Docker publishes no supported Linux build of this image for amd64 or arm64."
@@ -501,6 +565,8 @@ func nothingLeft(res model.Result) string {
 	asked := slices.DeleteFunc(slices.Clone(rej), func(r model.Rejected) bool { return r.Filter == "version" || r.Filter == "variant" })
 	if len(asked) > 0 {
 		rej = asked
+	} else if len(res.OtherVariants) > 0 {
+		return variantProblem(r, want, res.OtherVariants)
 	}
 	count := map[string]int{}
 	top := ""
