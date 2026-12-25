@@ -94,7 +94,7 @@ Then ask for what you need, such as "write a Dockerfile for this project". The m
 
 Very little. There's only one tool, and its description and options are about 2,700 characters, or under 1,000 tokens by our estimate. Some apps also load the description of the answer's format, which adds about 4,300 characters.
 
-A typical answer is another 1,700 to 2,400 characters, also under 1,000 tokens. It gives vulnerability counts, not the full list, and names only the ones being used in attacks. So `python:3.13`, with hundreds of vulnerabilities, takes no more room than a clean image.
+A typical answer is another 2,000 to 2,700 characters, also under 1,000 tokens. It gives vulnerability counts, not the full list, and names only the ones being used in attacks. So `python:3.13`, with hundreds of vulnerabilities, takes no more room than a clean image.
 
 ## Use it from the command line
 
@@ -110,7 +110,7 @@ Only `--family` is required. The AI app has the same options, written with under
 | --- | --- | --- |
 | `--family` | | The image name, such as `python` or `postgres` |
 | `--version` | newest supported | A version, such as `3.13`. Where a project has long-term support releases, the default is the newest of those |
-| `--variant` | the plain image | A kind of build, such as `jre` for Java or `fpm` for PHP. The answer lists the others |
+| `--variant` | the plain image | A kind of build, such as `jre` for Java or `fpm` for PHP. The answer lists the others. Slim and Alpine builds are not variants, because every variant already includes them |
 | `--arch` | `amd64` | Processor types, separated by commas. The image must support all of them |
 | `--libc` | `any` | `glibc` or `musl`. Choose `glibc` if you install prebuilt binaries that have no musl version, such as PyTorch |
 | `--os` | `any` | One distribution, such as `debian` |
@@ -151,7 +151,7 @@ For vulnerabilities, each one adds a penalty: 8 for critical, 3 for high, 1 for 
 
 When the compared images use different Linux distributions, vulnerabilities with no fix yet don't count at all, unless they're being used in attacks. Debian and Ubuntu list them but Alpine mostly doesn't, so counting them would punish the distributions that tell you more. The answer still shows the totals and says when this rule applied.
 
-Images within 3 points of each other are a tie. glibc wins a tie, then the smaller download. If nobody publishes a support date, the image stays in but gets 0 for support and a warning.
+Images within 3 points of each other are a tie. glibc wins a tie, then the smaller download, and the answer says so. If nobody publishes a support date, the image stays in but gets 0 for support and a warning.
 
 ## Where the facts come from
 
@@ -199,6 +199,8 @@ go test ./...
 ```
 
 They use stand-ins for the public sources, so they don't need those to be online.
+
+GitHub runs them, along with `go vet ./...`, on every pull request.
 
 ## Publish a release
 
