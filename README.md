@@ -88,6 +88,20 @@ Only `--family` is required. The AI app has the same options, written with under
 | `--offline` | off | Use only what earlier requests saved |
 | `--json` | off | Print the full answer as JSON. Command line only |
 
+Some common names work as shortcuts for `--family`:
+
+| You can write | It means |
+| --- | --- |
+| `java`, `jdk`, `jre`, `temurin` | `eclipse-temurin` |
+| `python3`, `py` | `python` |
+| `nodejs`, `node.js` | `node` |
+| `go` | `golang` |
+| `postgresql` | `postgres` |
+| `mongodb` | `mongo` |
+| `mosquitto` | `eclipse-mosquitto` |
+
+`jre` only sets the family. For the smaller image that just runs Java, add `--variant jre`. Give the version separately: `--family java --version 8`, not `java8`. For Java 8, `1.8` works too.
+
 The full answer has the pick, two runners-up in case the pick doesn't work for your app, the score for each category, every rejected image with the reason, any warnings, and how old the data is.
 
 ## How it chooses
