@@ -104,7 +104,7 @@ func recommend(ctx context.Context, args []string, out io.Writer) error {
 	f.StringVar(&r.UseCase, "use-case", "", "what the image is for")
 	f.StringVar(&r.Family, "family", "", "Docker Official Image name, such as python or postgres")
 	f.StringVar(&r.Version, "version", "", "runtime version, such as 3.13 (default newest supported)")
-	f.StringVar(&r.Variant, "variant", "", "kind of build, such as jre or fpm (default the plain image)")
+	f.StringVar(&r.Variant, "variant", "", "kind of build, such as jre or fpm; slim and alpine builds are always included (default the plain image)")
 	arch := f.String("arch", "amd64", "processor types, separated by commas")
 	f.StringVar(&r.Libc, "libc", "any", "glibc, musl or any")
 	f.StringVar(&r.OS, "os", "any", "distribution, such as debian")
@@ -141,6 +141,9 @@ func printText(w io.Writer, r model.Result) {
 		all := append([]model.Scored{*r.Pick}, r.RunnersUp...)
 		for _, s := range append(all, r.OtherCompared...) {
 			fmt.Fprintf(w, "%-34s %6.1f %9.1f %7d %8d %11s  %s\n", s.Image, s.Score, s.SizeMB, s.Vulns.Total, s.Vulns.Fixable, orUnknown(s.Rebuilt), orUnknown(s.Supported))
+		}
+		if r.Tiebreaker != "" {
+			fmt.Fprintln(w, r.Tiebreaker)
 		}
 	}
 	for _, x := range r.Rejected {

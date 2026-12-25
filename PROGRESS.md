@@ -7,11 +7,11 @@ Where the build stands against the design doc.
 - **Core engine and command line.** The rules reproduce the doc's Python example (81.5, 78.6 and 66.3), and the same data always gives the same answer.
 - **MCP server.** A test client gets a pinned image from the real program.
 - **Fair comparison across distributions.** Vulnerabilities with no fix don't count when the compared images use different distributions. Before, Alpine won in all 13 image families we checked that offer it alongside Debian or Ubuntu. Now it wins in 2.
+- **Trials in three AI apps**, on 24 and 25 December 2026. The model called the tool without being asked in every project: 2 of 2 in Claude Code, 1 of 1 in Codex and 2 of 2 in Antigravity. Every image built and ran.
 - **Live lookups** for all Docker Official Images. They replaced the saved scans.
 
 ## Not done
 
-- Try the server in a second AI app. This is the last test for phase 2. In Claude Code, on 24 December 2026, the model called the tool without being asked in 2 of 2 projects, and both images built and ran.
 - Skill file, ready-made downloads and a contribution guide (phase 4).
 - Benchmark and public release (phase 5).
 - Confirm the `balanced` and `size` weights. The design doc doesn't set them, so the current ones are a first proposal.

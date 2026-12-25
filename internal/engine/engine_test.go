@@ -193,6 +193,35 @@ func TestTiePrefersGlibcThenSize(t *testing.T) {
 	if !reflect.DeepEqual(got, []string{"python:a", "python:b", "python:musl"}) {
 		t.Fatalf("order = %v", got)
 	}
+	if want := "glibc wins, then the smaller download. That put python:a ahead of python:b, python:musl."; !strings.HasSuffix(res.Tiebreaker, want) {
+		t.Errorf("tiebreaker %q", res.Tiebreaker)
+	}
+	// A clear winner needs no explanation.
+	res = run(t, snap(small("big", size(900, "glibc")), small("little", size(17, "musl"))), model.Request{})
+	if res.Pick.Image != "python:little" || res.Tiebreaker != "" {
+		t.Errorf("%s %q", res.Pick.Image, res.Tiebreaker)
+	}
+}
+
+func TestSummary(t *testing.T) {
+	vulns := []model.Vuln{{ID: "CVE-1", Severity: "HIGH", Fixable: true}, {ID: "CVE-2", Severity: "LOW"}}
+	with := func(v []model.Vuln, kev []string) string {
+		s := snap(small("x", func(i *model.Image) { i.Platforms[0].Vulns = v }))
+		s.KEV = kev
+		return run(t, s, model.Request{}).Summary
+	}
+	counts := "python:x has 2 known vulnerabilities. 1 can be fixed by an update, including 1 critical or high."
+	for got, want := range map[string]string{
+		with(nil, []string{}):          "python:x has no known vulnerabilities.",
+		with(vulns, []string{}):        counts + " None are known to be used in attacks.",
+		with(vulns, []string{"CVE-2"}): counts + " Known to be used in attacks: CVE-2.",
+		with(vulns, nil):               counts + " Whether any are being used in attacks could not be checked.",
+		with(vulns[1:], []string{}):    "python:x has 1 known vulnerability. No update fixes any of them yet. None are known to be used in attacks.",
+	} {
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
 }
 
 func TestScoreUsesWorstPlatform(t *testing.T) {
@@ -285,6 +314,31 @@ func TestOtherVariantsAndUnscannedVersions(t *testing.T) {
 	}
 	if m := run(t, s, model.Request{Version: "3.12"}).Message; !strings.Contains(m, "publishes no image") || !strings.Contains(m, "3.13") {
 		t.Fatal(m)
+	}
+}
+
+func TestMissingVariantIsNamed(t *testing.T) {
+	old := small("3.12", func(i *model.Image) { i.Version = "3.12" })
+	older := small("3.12-alpine", func(i *model.Image) { i.Version = "3.12" })
+	fpm := small("3.13-fpm", func(i *model.Image) { i.Variant = "fpm" })
+	s := snap(old, older, small("3.13-slim", nil), fpm)
+	s.Families["python"] = model.Family{Cycles: append(s.Families["python"].Cycles, model.Cycle{Name: "3.12", EOL: "2028-10-31"})}
+	for variant, want := range map[string][]string{
+		"slim":       {`python 3.13 image has the variant "slim"`, "leave variant out", "Available variants: default, fpm."},
+		"alpine3.25": {"leave variant out", "set os"},
+		"fpm-alpine": {`ask for "fpm"`},
+		"nosuch":     {`has the variant "nosuch". Available`},
+	} {
+		res := run(t, s, model.Request{Version: "3.13", Variant: variant})
+		for _, w := range want {
+			if res.Pick != nil || !strings.Contains(res.Message, w) {
+				t.Errorf("%s: %q lacks %q", variant, res.Message, w)
+			}
+		}
+	}
+	// The variant exists here, so another filter is to blame.
+	if m := run(t, s, model.Request{Version: "3.13", Variant: "fpm", Arch: []string{"arm64"}}).Message; !strings.Contains(m, `"arch" filter`) {
+		t.Error(m)
 	}
 }
 
