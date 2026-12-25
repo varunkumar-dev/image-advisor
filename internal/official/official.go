@@ -111,6 +111,13 @@ func variant(suffix string) (name, flavour string) {
 	return strings.Join(keep, "-"), flavour
 }
 
+// WithoutDistribution removes slim and the distribution words from a variant
+// name: "fpm-alpine" becomes "fpm", and "slim" becomes "".
+func WithoutDistribution(name string) string {
+	v, _ := variant(name)
+	return v
+}
+
 type candidate struct {
 	img     model.Image
 	flavour string
