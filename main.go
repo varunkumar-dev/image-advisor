@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -25,7 +26,18 @@ import (
 	"github.com/varunkumar-dev/image-advisor/internal/model"
 )
 
+// version is set when a release is built. Other builds use what Go recorded
+// from the source folder: its tag, or its commit time and ID.
 var version = "dev"
+
+func init() {
+	if version != "dev" {
+		return
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		version = strings.TrimPrefix(info.Main.Version, "v")
+	}
+}
 
 const usage = `image-advisor recommends a container image from live vulnerability data.
 
