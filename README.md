@@ -23,7 +23,42 @@ It's an early version. It covers the current [Docker Official Images](https://hu
 
 ## Install
 
-You need Go 1.21 or newer. If yours is older than 1.27.5, Go downloads the right version for you.
+You don't need Go or anything else installed. Get the file for your computer from the [latest release](https://github.com/varunkumar-dev/image-advisor/releases/latest):
+
+| Computer | File |
+| --- | --- |
+| Mac with Apple silicon | `image-advisor_darwin_arm64.tar.gz` |
+| Mac with an Intel processor | `image-advisor_darwin_amd64.tar.gz` |
+| Linux | `image-advisor_linux_amd64.tar.gz` or `image-advisor_linux_arm64.tar.gz` |
+| Windows | `image-advisor_windows_amd64.zip` or `image-advisor_windows_arm64.zip` |
+
+On a Mac or Linux, unpack it into a folder for programs. Change the file name to match yours:
+
+```bash
+mkdir -p ~/.local/bin
+```
+
+```bash
+tar -xzf ~/Downloads/image-advisor_darwin_arm64.tar.gz -C ~/.local/bin image-advisor
+```
+
+```bash
+~/.local/bin/image-advisor version
+```
+
+On Windows, unzip the file and put `image-advisor.exe` in any folder you like.
+
+The Mac and Windows programs aren't signed yet, so your computer may warn you or refuse to run them. On a Mac, this allows it:
+
+```bash
+xattr -d com.apple.quarantine ~/.local/bin/image-advisor
+```
+
+To check a download, compare its SHA-256 with the one in `checksums.txt` on the release page. The program is about 85 MB unpacked, because the tool that reads image contents is built in.
+
+### Build it yourself
+
+You need Go 1.21 or newer. If yours is older than 1.27.5, Go downloads the right version for you. The first build can take a few minutes, mostly for downloads.
 
 ```bash
 git clone https://github.com/varunkumar-dev/image-advisor
@@ -37,14 +72,14 @@ cd image-advisor
 go install -ldflags "-s -w" .
 ```
 
-The first build can take a few minutes, mostly for downloads. It puts one program in Go's `bin` folder, so you can delete the source folder afterwards. The program is about 85 MB, because the tool that reads image contents is built in.
+This puts the program in Go's `bin` folder, so you can delete the source folder afterwards. `go env GOPATH` shows where that is. Use that path in place of `~/.local/bin` below.
 
 ## Use it from an AI app
 
 In Claude Code, this adds it to all your projects:
 
 ```bash
-claude mcp add --scope user image-advisor -- "$(go env GOPATH)/bin/image-advisor" mcp
+claude mcp add --scope user image-advisor -- ~/.local/bin/image-advisor mcp
 ```
 
 Most other apps that support MCP take a configuration like this:
@@ -67,7 +102,7 @@ A typical answer is another 1,700 to 2,400 characters, also under 1,000 tokens. 
 image-advisor recommend --family postgres
 ```
 
-If your terminal can't find it, add Go's `bin` folder to your `PATH`. `go env GOPATH` shows where that is.
+If your terminal can't find it, add the folder you put it in to your `PATH`.
 
 Only `--family` is required. The AI app has the same options, written with underscores (`max_size_mb`). There, `use_case` is the required one, and leaving out `family` returns the list of names.
 
@@ -164,6 +199,14 @@ go test ./...
 ```
 
 They use stand-ins for the public sources, so they don't need those to be online.
+
+## Publish a release
+
+Push a version tag, such as `v0.1.0`. GitHub then runs the tests, builds the downloads and puts them in a [draft release](https://github.com/varunkumar-dev/image-advisor/releases). Nobody else can see the draft until you publish it.
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
 
 ## Licence
 
