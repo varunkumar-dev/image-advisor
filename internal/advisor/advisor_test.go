@@ -164,6 +164,15 @@ func TestUnknownFamily(t *testing.T) {
 	}
 }
 
+func TestVersionStuckToTheNameGetsASuggestion(t *testing.T) {
+	a := advise(livetest.New(t).Client(t.TempDir()))
+	for f, want := range map[string]string{"python3.13": "try family python with version 3.13", "cobol85": "choose one of"} {
+		if _, err := a.Recommend(ctx, model.Request{Family: f}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v", f, err)
+		}
+	}
+}
+
 func TestDistributionWithoutDataIsNeverClean(t *testing.T) {
 	c := livetest.New(t).Client(t.TempDir())
 	c.Generate = func(context.Context, string) ([]byte, error) {

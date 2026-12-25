@@ -415,3 +415,29 @@ func TestUnfixedVulnerabilitiesAcrossDistributions(t *testing.T) {
 		t.Errorf("used in attacks: %v", got)
 	}
 }
+
+func TestJavaVersionsUseTheReleaseLine(t *testing.T) {
+	for _, c := range []struct{ family, version, want string }{
+		{"java", "1.8", "8"}, {"openjdk", "1.8.0", "8"}, {"java", "1.80", "1.80"}, {"java", "17", "17"}, {"golang", "1.8", "1.8"},
+	} {
+		if n, err := Normalize(model.Request{Family: c.family, Version: c.version}); err != nil || n.Version != c.want {
+			t.Errorf("%s %s: got %q, %v", c.family, c.version, n.Version, err)
+		}
+	}
+}
+
+func TestSplitVersion(t *testing.T) {
+	for name, want := range map[string]string{
+		"java8": "eclipse-temurin 8", "java1.8": "eclipse-temurin 8", "openjdk:8": "openjdk 8", "python3.13": "python 3.13",
+		"node-v20": "node 20", "debian 12": "debian 12", "postgresql16": "postgres 16", "eclipse-temurin21": "eclipse-temurin 21",
+		"cobol": "", "8": "", "node20x": "", "java123456": "", "": "",
+	} {
+		got := ""
+		if f, v, ok := SplitVersion(name); ok {
+			got = f + " " + v
+		}
+		if got != want {
+			t.Errorf("%q: got %q, want %q", name, got, want)
+		}
+	}
+}
