@@ -198,6 +198,8 @@ Docker publishes a list of contents with about three quarters of the images. For
 
 On 24 December 2026 we compared it with a full [Trivy](https://github.com/aquasecurity/trivy) scan of the same builds, using 169 images from across the Official Images. It found 97.6% of the vulnerabilities Trivy did, not counting Debian entries that only have a temporary ID.
 
+That comparison looked for misses, not false alarms, and there were many of those on Ubuntu images. After fixing them, we compared 32 Ubuntu-based images again on 25 December 2026. It found 98.9% of the vulnerabilities Trivy did. Of those it called fixable, 29 were not fixable according to Trivy, down from 335, and all 29 are in one image, `gradle`.
+
 About a quarter of the shared findings have a different severity, because the two use different sources. Scores can differ from Trivy-based ones, but every image in a comparison is rated the same way.
 
 ## What it can't do
