@@ -136,14 +136,11 @@ func printText(w io.Writer, r model.Result) {
 	if r.Pick == nil {
 		fmt.Fprintln(w, r.Message)
 	} else {
-		fmt.Fprintf(w, "Use: %s\n\n", r.Pick.Pinned)
+		fmt.Fprintf(w, "FROM %s\n\n%s\n%s\n\n", r.Pick.Pinned, r.Why, r.Summary)
 		fmt.Fprintf(w, "%-34s %6s %9s %7s %8s %11s  %s\n", "IMAGE", "SCORE", "SIZE MB", "VULNS", "FIXABLE", "REBUILT", "SUPPORTED UNTIL")
 		all := append([]model.Scored{*r.Pick}, r.RunnersUp...)
 		for _, s := range append(all, r.OtherCompared...) {
 			fmt.Fprintf(w, "%-34s %6.1f %9.1f %7d %8d %11s  %s\n", s.Image, s.Score, s.SizeMB, s.Vulns.Total, s.Vulns.Fixable, orUnknown(s.Rebuilt), orUnknown(s.Supported))
-		}
-		if r.Tiebreaker != "" {
-			fmt.Fprintln(w, r.Tiebreaker)
 		}
 	}
 	for _, x := range r.Rejected {

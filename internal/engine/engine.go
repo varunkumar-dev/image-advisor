@@ -187,6 +187,7 @@ func Recommend(s model.Snapshot, r model.Request, asOf time.Time) (model.Result,
 	kept = rank(kept)
 	res.Summary = summary(kept[0], s.KEV != nil)
 	res.Tiebreaker = tiebreaker(kept)
+	res.Why = why(kept, res)
 	if len(kept) > r.MaxCandidates {
 		kept = kept[:r.MaxCandidates]
 	}
@@ -493,6 +494,55 @@ func tiebreaker(ranked []model.Scored) string {
 		return ""
 	}
 	return fmt.Sprintf("Scores within %.0f points of the best count as a tie, which glibc wins, then the smaller download. That put %s ahead of %s.", tieMargin, ranked[0].Image, strings.Join(tied, ", "))
+}
+
+// why says in a sentence what put the pick first. It needs every ranked image,
+// including those that MaxCandidates leaves out of the answer.
+func why(ranked []model.Scored, res model.Result) string {
+	pick := ranked[0]
+	if res.Tiebreaker != "" {
+		return res.Tiebreaker
+	}
+	if len(ranked) == 1 {
+		others := 0
+		for _, x := range res.Rejected {
+			// Nobody asked for these, so they were never in the running.
+			if x.Filter != "version" && x.Filter != "variant" {
+				others++
+			}
+		}
+		switch others {
+		case 0:
+			return pick.Image + " is the only image that fits the request."
+		case 1:
+			return pick.Image + " is the only image left. The other one was rejected for the reason below."
+		}
+		return fmt.Sprintf("%s is the only image left. The other %d were rejected for the reasons below.", pick.Image, others)
+	}
+	// The runner-up can be a lower score that won a tie, so look for the best.
+	next := ranked[1]
+	for _, i := range ranked[2:] {
+		if i.Score > next.Score {
+			next = i
+		}
+	}
+	p, n := pick.Breakdown, next.Breakdown
+	reason, lead := "", 0.0
+	for _, c := range []struct {
+		lead   float64
+		reason string
+	}{
+		{p.Security - n.Security, "its vulnerabilities cost it fewer points"},
+		{p.Size - n.Size, "it is a smaller download"},
+		{p.Support - n.Support, "it is supported for longer"},
+		{p.Rebuild - n.Rebuild, "it was rebuilt more recently"},
+		{p.Trust - n.Trust, "its publisher is more trusted"},
+	} {
+		if c.lead > lead {
+			reason, lead = c.reason, c.lead
+		}
+	}
+	return fmt.Sprintf("%s scored %.1f points more than the next best, %s, mainly because %s.", pick.Image, pick.Score-next.Score, next.Image, reason)
 }
 
 func tie(top, score float64) bool { return top-score < tieMargin+1e-9 }
