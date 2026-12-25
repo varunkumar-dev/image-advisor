@@ -165,6 +165,8 @@ go test ./...
 
 They use stand-ins for the public sources, so they don't need those to be online.
 
+GitHub runs them, along with `go vet ./...`, on every pull request.
+
 ## Licence
 
 Apache 2.0. See [LICENSE](LICENSE).
