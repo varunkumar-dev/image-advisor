@@ -193,6 +193,9 @@ func (a *Advisor) describe(ctx context.Context, family string, asOf time.Time, e
 	case family == "":
 		return s, nil, fmt.Errorf("family is missing; choose one of: %s", strings.Join(sorted(library), ", "))
 	case !ok:
+		if f, v, split := engine.SplitVersion(family); split && library[f] != "" {
+			return s, nil, fmt.Errorf("%q is not an image name; try family %s with version %s", family, f, v)
+		}
 		return s, nil, fmt.Errorf("%q is not a Docker Official Image; choose one of: %s", family, strings.Join(sorted(library), ", "))
 	}
 	if err := errors.Join(errs[1], errs[3]); err != nil {
