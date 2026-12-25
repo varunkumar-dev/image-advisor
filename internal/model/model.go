@@ -114,6 +114,7 @@ type Result struct {
 	UseCase       string     `json:"use_case"`
 	Summary       string     `json:"summary,omitempty"`    // the pick's vulnerabilities in words
 	Tiebreaker    string     `json:"tiebreaker,omitempty"` // set when scores were too close to decide
+	Why           string     `json:"-"`                    // why the pick won, for the command line only
 	Pick          *Scored    `json:"pick,omitempty"`
 	RunnersUp     []Scored   `json:"runners_up"`
 	OtherCompared []Scored   `json:"other_compared"`

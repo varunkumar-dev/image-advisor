@@ -64,6 +64,23 @@ func TestCLI(t *testing.T) {
 	}
 }
 
+func TestTextAnswer(t *testing.T) {
+	seed(t)
+	args := []string{"recommend", "--family", "python", "--libc", "glibc", "--offline"}
+	out, err := cli(t, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The first line can be pasted into a Dockerfile as it is.
+	if !regexp.MustCompile(`^FROM python:3\.13-slim@sha256:[0-9a-f]{64}\n\npython:3\.13-slim .+\.\npython:3\.13-slim has .+\.\n\nIMAGE `).MatchString(out) {
+		t.Errorf("unexpected layout:\n%s", out)
+	}
+	// The reason is only for people reading the text.
+	if js, err := cli(t, append(args, "--json")...); err != nil || strings.Contains(js, `"Why"`) || strings.Contains(js, `"why"`) {
+		t.Errorf("%v\n%s", err, js)
+	}
+}
+
 func TestCLIErrors(t *testing.T) {
 	seed(t)
 	for _, args := range [][]string{{"nope"}, {"recommend", "--offline"}, {"recommend", "--family", "cobol", "--offline"}, {"recommend", "--family", "python", "extra"}, {"scan"}} {

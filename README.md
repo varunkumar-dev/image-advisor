@@ -7,14 +7,17 @@ image-advisor fixes that. It's a small program your AI app can call to ask "whic
 ```
 $ image-advisor recommend --family python --version 3.13 --libc glibc
 
-Use: python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
+FROM python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
+
+python:3.13-slim scored 21.6 points more than the next best, python:3.13, mainly because its vulnerabilities cost it fewer points.
+python:3.13-slim has 127 known vulnerabilities. 8 can be fixed by an update, including 5 critical or high. None are known to be used in attacks.
 
 IMAGE                               SCORE   SIZE MB   VULNS  FIXABLE     REBUILT  SUPPORTED UNTIL
-python:3.13-slim                     66.6      43.1     108        8  2026-12-19  2029-10-31
-python:3.13                          43.7     414.4     550        8  2026-12-19  2029-10-31
+python:3.13-slim                     65.1      43.1     127        8  2026-12-19  2029-10-31
+python:3.13                          43.5     414.4     571        8  2026-12-19  2029-10-31
 Rejected python:3.13-alpine: uses musl
 
-Checked 2026-12-24T19:23:14Z. Oldest data used: 2026-12-24T17:42:25Z.
+Checked 2026-12-25T22:10:08Z. Oldest data used: 2026-12-25T22:09:26Z.
 ```
 
 Fixed rules make the choice, not the AI, so the same facts always give the same answer. It runs on your computer and needs no account or API key.
