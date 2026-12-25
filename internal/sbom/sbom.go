@@ -178,6 +178,12 @@ func kernel(name string) bool {
 	return name == "linux" || strings.HasPrefix(name, "linux-libc-dev") || name == "linux-headers" || name == "kernel-headers" || name == "kernel"
 }
 
+// Ubuntu's coreutils package has been an empty wrapper since 25.10. It pulls in
+// the real tools, which are listed separately. Its name is also that of the GNU
+// source package, but its version, such as 9.5-1ubuntu2+0.0.0~ubuntu25, is not,
+// so it would look like an old GNU version. Lists by Syft name its real source.
+var ubuntuWrapper = regexp.MustCompile(`^coreutils@.*\+0\.0\.0~ubuntu`)
+
 // systemPackages names a package the way OSV does: by its source package, and
 // for RPM distributions by its own name as well.
 func systemPackages(eco string, u packageurl.PackageURL) []model.Package {
@@ -187,6 +193,9 @@ func systemPackages(eco string, u packageurl.PackageURL) []model.Package {
 		version = e + ":" + version
 	}
 	src, srcVersion, _ := strings.Cut(q["upstream"], "@")
+	if src == "" && ubuntuWrapper.MatchString(name+"@"+version) {
+		return nil
+	}
 	if kernel(name) || kernel(src) {
 		return nil
 	}
