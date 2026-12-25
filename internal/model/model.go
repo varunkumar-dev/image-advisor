@@ -112,6 +112,8 @@ type Request struct {
 // Result is the answer to a Request.
 type Result struct {
 	UseCase       string     `json:"use_case"`
+	Summary       string     `json:"summary,omitempty"`    // the pick's vulnerabilities in words
+	Tiebreaker    string     `json:"tiebreaker,omitempty"` // set when scores were too close to decide
 	Pick          *Scored    `json:"pick,omitempty"`
 	RunnersUp     []Scored   `json:"runners_up"`
 	OtherCompared []Scored   `json:"other_compared"`
