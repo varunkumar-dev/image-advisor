@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/varunkumar-dev/image-advisor/internal/livetest"
 	"github.com/varunkumar-dev/image-advisor/internal/model"
@@ -71,6 +72,17 @@ func TestDamagedKnownExploitedListIsNotUsed(t *testing.T) {
 			t.Errorf("%s: %v", bad, got)
 		}
 		first.Close()
+	}
+}
+
+// Versions before this one saved the list without checking it.
+func TestUncheckedKnownExploitedListIsReadAgain(t *testing.T) {
+	c := livetest.New(t).Client(t.TempDir())
+	if _, _, err := c.Cache.Get(context.Background(), "kev", time.Hour, func(context.Context) ([]byte, error) { return []byte(`[""]`), nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := c.KEV(context.Background()); err != nil || !slices.Equal(got, []string{"CVE-2020-1"}) {
+		t.Fatalf("%v %q", err, got)
 	}
 }
 

@@ -154,9 +154,9 @@ First it throws out images that can't be right:
 - Docker lists them as deprecated. The answer names the official replacements.
 - Their contents can't be checked. The answer says so and never shows them as clean.
 
-With several processor types, all of them have to pass. Each gets a score of its own, and the lowest one counts. The full answer gives the scores and the vulnerability counts for each, and names the one that set the score. The size shown is that of the largest build, and the rebuild date that of the oldest.
+With several processor types, all of them have to pass. Each gets a score of its own, and the lowest one counts. The full answer gives the scores and the vulnerability counts for each, and names the one that set the score. The size shown is that of the largest build, and the rebuild date that of the oldest, or unknown if any of them has none.
 
-The main counts cover all of them, with each vulnerability counted once. One that has a fix for only some processor types counts as fixable, and the answer says so. If it's critical or high where it has no fix, it also counts as unfixed.
+The main counts cover all of them, with each vulnerability counted once. One that has a fix for only some of the packages or processor types it affects counts as fixable, and the answer says so. If it's critical or high where it has no fix, it counts as unfixed among the critical and high ones.
 
 An image is often published on several distribution releases, such as Debian trixie and bookworm. Only Docker's usual one is compared, unless it can't be checked or doesn't fit. Then up to two others are tried. If some were left untried and nothing fits, the answer names them.
 
@@ -217,7 +217,7 @@ About a quarter of the shared findings have a different severity, because the tw
 - **Catch the newest PHP problems.** OSV can be slow to link them to packages, which affects images such as `nextcloud`.
 - **Compare Alpine and Debian exactly.** Leaving out vulnerabilities with no fix makes the scores fairer, but they're still real. A Debian image can win while it has many of them, so check its total. Nobody can tell you how many Alpine has.
 - **Compare everything at once.** One request looks at up to 12 images, newest version first, and tells you if there were more. Set a version to narrow it down.
-- **Test your app.** Build and test it with the image you get. If that fails, try the image that the answer names next. It never names one with a vulnerability that's being used in attacks.
+- **Test your app.** Build and test it with the image you get. If that fails, try the image that the answer names next. It never names one with a vulnerability that's being used in attacks, and it says so when that image isn't among the ones shown.
 
 ## Run the tests
 

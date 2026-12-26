@@ -541,13 +541,13 @@ func TestFixInOneBuildDoesNotHideAnother(t *testing.T) {
 		notSummary string
 	}{
 		{"worse where it has no fix", model.Vuln{ID: id, Severity: "CRITICAL"}, model.Vuln{ID: id, Severity: "LOW", Fixable: true},
-			model.VulnCount{Total: 1, Fixable: 1, UnfixedCritHigh: 1}, 1, "including 0 critical or high. For 1 of those, only some processor types have the fix. 1 critical or high have no fix yet.", ""},
+			model.VulnCount{Total: 1, Fixable: 1, UnfixedCritHigh: 1}, 1, "including 0 critical or high. For 1 of those, the fix does not cover every package or processor type that is affected. 1 critical or high have no fix yet.", ""},
 		{"worse where it has a fix", model.Vuln{ID: id, Severity: "CRITICAL", Fixable: true}, model.Vuln{ID: id, Severity: "LOW"},
 			model.VulnCount{Total: 1, Fixable: 1, FixableCritHigh: 1}, 1, "including 1 critical or high. For 1 of those", "have no fix yet"},
 		{"bad in both, fixed in one", model.Vuln{ID: id, Severity: "HIGH", Fixable: true}, model.Vuln{ID: id, Severity: "HIGH"},
 			model.VulnCount{Total: 1, Fixable: 1, UnfixedCritHigh: 1}, 1, "1 critical or high have no fix yet", ""},
 		{"fixed in both", model.Vuln{ID: id, Severity: "HIGH", Fixable: true}, model.Vuln{ID: id, Severity: "LOW", Fixable: true},
-			model.VulnCount{Total: 1, Fixable: 1, FixableCritHigh: 1}, 0, "including 1 critical or high.", "only some"},
+			model.VulnCount{Total: 1, Fixable: 1, FixableCritHigh: 1}, 0, "including 1 critical or high.", "does not cover"},
 	} {
 		res := run(t, snap(small("x", func(i *model.Image) {
 			i.Platforms[0].Vulns = []model.Vuln{c.amd}
@@ -588,6 +588,33 @@ func TestScoreIsThatOfTheWorstBuild(t *testing.T) {
 	}
 }
 
+// The same vulnerability can have a fix in one package and none in another.
+func TestFixInOnePackageDoesNotHideAnother(t *testing.T) {
+	s := snap(small("x", func(i *model.Image) {
+		i.Platforms[0].Vulns = []model.Vuln{{ID: "CVE-1", Severity: "LOW", Fixable: true}, {ID: "CVE-1", Severity: "CRITICAL"}}
+	}))
+	v := run(t, s, model.Request{}).Pick.Vulns
+	if v.VulnCount != (model.VulnCount{Total: 1, Fixable: 1, UnfixedCritHigh: 1}) || v.PartlyFixable != 1 {
+		t.Errorf("%+v", v)
+	}
+	// Being used in attacks counts once, and so does the ID.
+	if got := penalty(s.Images[0].Platforms[0].Vulns, []string{"CVE-1"}); got != 20.2 {
+		t.Errorf("penalty %v", got)
+	}
+}
+
+func TestUnknownBuildDateIsShownAsUnknown(t *testing.T) {
+	for n := range 2 {
+		p := run(t, snap(small("x", func(i *model.Image) {
+			i.Platforms = append(i.Platforms, model.Platform{Arch: "arm64", Digest: "sha256:arm64", SizeMB: 40, Created: "2026-12-20"})
+			i.Platforms[n].Created = ""
+		})), model.Request{Arch: []string{"amd64", "arm64"}}).Pick
+		if p.Rebuilt != "" || p.Breakdown.Rebuild != 0 {
+			t.Errorf("%d: %q %v", n, p.Rebuilt, p.Breakdown.Rebuild)
+		}
+	}
+}
+
 func TestFallbackIsNotUsedInAttacks(t *testing.T) {
 	attacked := func(tag string, size float64) model.Image {
 		return small(tag, func(i *model.Image) {
@@ -612,6 +639,13 @@ func TestFallbackIsNotUsedInAttacks(t *testing.T) {
 		t.Errorf("%s", w)
 	}
 	if _, steps = next(pick, attacked("bad1", 50)); strings.Contains(steps, "python:bad1") || !strings.Contains(steps, "ask the user what to do") {
+		t.Errorf("%s", steps)
+	}
+	// max_candidates limits what is shown, not what the advice is based on.
+	s := snap(pick, attacked("bad1", 50), clean)
+	s.KEV = []string{"CVE-1"}
+	res = run(t, s, model.Request{MaxCandidates: 2})
+	if steps = strings.Join(res.NextSteps, " "); len(res.RunnersUp) != 1 || !strings.Contains(steps, "python:clean@") || !strings.Contains(steps, "max_candidates left it out") {
 		t.Errorf("%s", steps)
 	}
 	if _, steps = next(pick); strings.Contains(steps, "If the build") {

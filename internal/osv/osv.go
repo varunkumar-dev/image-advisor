@@ -226,24 +226,26 @@ type record struct {
 	DB        struct {
 		Severity any `json:"severity"`
 	} `json:"database_specific"`
-	Affected []struct {
-		Package pkg `json:"package"`
-		More    struct {
-			Urgency any `json:"urgency"` // Debian's own rating
-		} `json:"ecosystem_specific"`
-		DB struct {
-			CVEs struct {
-				CVEs []struct {
-					ID       string  `json:"id"`
-					Severity []score `json:"severity"`
-				} `json:"cves"`
-			} `json:"cves_map"`
-		} `json:"database_specific"`
-		Ranges []struct {
-			Type   string              `json:"type"`
-			Events []map[string]string `json:"events"`
-		} `json:"ranges"`
-	} `json:"affected"`
+	Affected []affected `json:"affected"`
+}
+
+type affected struct {
+	Package pkg `json:"package"`
+	More    struct {
+		Urgency any `json:"urgency"` // Debian's own rating
+	} `json:"ecosystem_specific"`
+	DB struct {
+		CVEs struct {
+			CVEs []struct {
+				ID       string  `json:"id"`
+				Severity []score `json:"severity"`
+			} `json:"cves"`
+		} `json:"cves_map"`
+	} `json:"database_specific"`
+	Ranges []struct {
+		Type   string              `json:"type"`
+		Events []map[string]string `json:"events"`
+	} `json:"ranges"`
 }
 
 // details reads the matched records, several at a time, and merges the ones
@@ -254,7 +256,7 @@ func (c *Client) details(ctx context.Context, ids map[string]match, pkgs []model
 		mu   sync.Mutex
 		wg   sync.WaitGroup
 		errs []error
-		byID = map[string]model.Vuln{}
+		all  []finding
 		slot = make(chan struct{}, parallel)
 	)
 	for id, m := range ids {
@@ -263,41 +265,98 @@ func (c *Client) details(ctx context.Context, ids map[string]match, pkgs []model
 			defer wg.Done()
 			slot <- struct{}{}
 			defer func() { <-slot }()
-			vs, used, err := c.vulns(ctx, id, m, pkgs)
+			var fs []finding
+			var used cache.Info
+			err := ctx.Err() // nobody waits for the answer any more
+			if err == nil {
+				fs, used, err = c.findings(ctx, id, m, pkgs)
+			}
 			mu.Lock()
 			defer mu.Unlock()
 			info = info.Oldest(used)
 			if err != nil {
 				errs = append(errs, err)
 			}
-			for _, v := range vs {
-				if old, seen := byID[v.ID]; seen {
-					v.Fixable = v.Fixable || old.Fixable
-					if severityRank[old.Severity] > severityRank[v.Severity] {
-						v.Severity = old.Severity
-					}
-				}
-				byID[v.ID] = v
-			}
+			all = append(all, fs...)
 		}()
 	}
 	wg.Wait()
-	out := make([]model.Vuln, 0, len(byID))
-	for _, v := range byID {
-		out = append(out, v)
+	return merge(all), info, errors.Join(errs...)
+}
+
+// finding is a vulnerability in one package.
+type finding struct {
+	model.Vuln
+	pkg model.Package
+}
+
+// merge combines the findings about the same CVE. Several records can describe it
+// in one package, and then the worst severity and any fix count. Different
+// packages stay apart, because a fix for one does not help another: the CVE is
+// listed once for those with a fix and once for those without.
+func merge(all []finding) []model.Vuln {
+	type place struct {
+		id  string
+		pkg model.Package
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out, info, errors.Join(errs...)
+	type state struct {
+		id      string
+		fixable bool
+	}
+	worse := func(a, b string) string {
+		if severityRank[a] > severityRank[b] {
+			return a
+		}
+		return b
+	}
+	places := map[place]model.Vuln{}
+	for _, f := range all {
+		// The paid updates of Ubuntu are for the same package.
+		if release, ok := strings.CutPrefix(f.pkg.Ecosystem, paid); ok {
+			f.pkg.Ecosystem = "Ubuntu:" + release
+		}
+		at := place{f.ID, f.pkg}
+		if old, seen := places[at]; seen {
+			f.Fixable = f.Fixable || old.Fixable
+			f.Severity = worse(old.Severity, f.Severity)
+		}
+		places[at] = f.Vuln
+	}
+	states := map[state]string{}
+	for _, v := range places {
+		at := state{v.ID, v.Fixable}
+		if old, seen := states[at]; seen {
+			v.Severity = worse(old, v.Severity)
+		}
+		states[at] = v.Severity
+	}
+	out := make([]model.Vuln, 0, len(states))
+	for s, severity := range states {
+		out = append(out, model.Vuln{ID: s.id, Severity: severity, Fixable: s.fixable})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ID != out[j].ID {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].Fixable && !out[j].Fixable
+	})
+	return out
 }
 
 var severityRank = map[string]int{"LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
 
-// vulns turns one record into the vulnerabilities it is about. An advisory of
-// Rocky Linux, AlmaLinux or Ubuntu can cover many.
-func (c *Client) vulns(ctx context.Context, id string, m match, pkgs []model.Package) (out []model.Vuln, info cache.Info, err error) {
-	var r record
-	if _, err := c.get(ctx, id, m.Modified, cache.Forever, &r); err != nil {
-		return []model.Vuln{{ID: CVE(id), Severity: "UNKNOWN"}}, info, err
+// findings turns one record into the vulnerabilities it is about, for each of the
+// matched packages. An advisory of Rocky Linux, AlmaLinux or Ubuntu can cover many.
+func (c *Client) findings(ctx context.Context, id string, m match, pkgs []model.Package) (out []finding, info cache.Info, err error) {
+	unknown := func() (out []finding) {
+		for _, n := range m.Packages {
+			out = append(out, finding{model.Vuln{ID: CVE(id), Severity: "UNKNOWN"}, pkgs[n]})
+		}
+		return out
+	}
+	r, err := c.matched(ctx, id, m, pkgs)
+	if err != nil {
+		return unknown(), info, err
 	}
 	if r.Withdrawn != "" {
 		return nil, info, nil
@@ -317,56 +376,110 @@ func (c *Client) vulns(ctx context.Context, id string, m match, pkgs []model.Pac
 			return nil, info, nil
 		}
 	}
-	fixable := len(m.Packages) > 0
-	for _, n := range m.Packages {
-		fixable = fixable && hasFix(r, pkgs[n])
-	}
-	if out, ok := noticeVulns(r, m, pkgs, fixable); ok {
-		return out, info, nil
-	}
-	own := rating(r, m, pkgs)
-	if own == "" {
-		own = severity(r)
-	}
+	general := map[string]string{} // severity by CVE, from its own record
 	var failed []error
-	for _, cve := range ids {
-		v := model.Vuln{ID: cve, Severity: own, Fixable: fixable}
-		if cve != id && strings.HasPrefix(cve, "CVE-") && (own == "UNKNOWN" || len(ids) > 1) {
-			// The record leaves severity to the CVE, or gives one for all. A
-			// missing CVE record just means the severity stays as it is, but one
-			// that cannot be read could be worse than it looks.
-			var up record
-			used, err := c.get(ctx, cve, "", upstreamTTL, &up)
-			if err != nil {
-				failed = append(failed, err)
-				continue
+	for _, n := range m.Packages {
+		p := pkgs[n]
+		fixable := hasFix(r, p)
+		if vs, ok := noticeVulns(r, p, fixable); ok {
+			for _, v := range vs {
+				out = append(out, finding{v, p})
 			}
-			info = info.Oldest(used)
-			if s := severity(up); s != "UNKNOWN" {
-				v.Severity = s
-			}
+			continue
 		}
-		out = append(out, v)
+		own := rating(r, p)
+		if own == "" {
+			own = severity(r)
+		}
+		for _, cve := range ids {
+			v := model.Vuln{ID: cve, Severity: own, Fixable: fixable}
+			if cve != id && strings.HasPrefix(cve, "CVE-") && (own == "UNKNOWN" || len(ids) > 1) {
+				// The record leaves severity to the CVE, or gives one for all. A
+				// missing CVE record just means the severity stays as it is, but one
+				// that cannot be read could be worse than it looks.
+				s, asked := general[cve]
+				if !asked {
+					var up record
+					used, err := c.get(ctx, cve, "", upstreamTTL, &up)
+					if err != nil {
+						failed = append(failed, err)
+						continue
+					}
+					info = info.Oldest(used)
+					s = severity(up)
+					general[cve] = s
+				}
+				if s != "UNKNOWN" {
+					v.Severity = s
+				}
+			}
+			out = append(out, finding{v, p})
+		}
 	}
 	return out, info, errors.Join(failed...)
 }
 
-// noticeVulns reads the CVEs that an Ubuntu security notice gives for the matched
-// packages, with Ubuntu's own rating. One notice covers several releases, and the
-// record as a whole also lists CVEs that only affect the others. ok is false for
-// records of other kinds and for notices without such lists.
-func noticeVulns(r record, m match, pkgs []model.Package, fixable bool) (out []model.Vuln, ok bool) {
+// matched reads a record that OSV gave for the packages. One that does not name
+// them all says nothing about whether they have a fix. It is read once more,
+// because the list of matches and the record can be from different moments.
+func (c *Client) matched(ctx context.Context, id string, m match, pkgs []model.Package) (r record, err error) {
+	if _, err := c.get(ctx, id, m.Modified, cache.Forever, &r); err != nil {
+		return r, err
+	}
+	if r.names(m, pkgs) {
+		return r, nil
+	}
+	r = record{}
+	if _, err := c.get(ctx, id, m.Modified+"/again", matchTTL, &r); err != nil {
+		return r, err
+	}
+	if !r.names(m, pkgs) {
+		return r, fmt.Errorf("osv: the record of %s does not name every package it was given for", id)
+	}
+	return r, nil
+}
+
+// names reports whether the record lists every matched package, or is withdrawn.
+func (r record) names(m match, pkgs []model.Package) bool {
+	if r.Withdrawn != "" {
+		return true
+	}
+	for _, n := range m.Packages {
+		if !slices.ContainsFunc(r.Affected, func(a affected) bool { return a.Package.is(pkgs[n]) }) {
+			return false
+		}
+	}
+	return true
+}
+
+// is reports whether it is the package. PyPI treats several spellings as one.
+func (a pkg) is(p model.Package) bool {
+	if a.Ecosystem != p.Ecosystem {
+		return false
+	}
+	return a.Name == p.Name || a.Ecosystem == "PyPI" && pypiName(a.Name) == pypiName(p.Name)
+}
+
+var separators = regexp.MustCompile(`[-_.]+`)
+
+func pypiName(s string) string { return strings.ToLower(separators.ReplaceAllString(s, "-")) }
+
+// noticeVulns reads the CVEs that an Ubuntu security notice gives for a package,
+// with Ubuntu's own rating. One notice covers several releases, and the record as
+// a whole also lists CVEs that only affect the others. ok is false for records of
+// other kinds and for notices without such lists.
+func noticeVulns(r record, p model.Package, fixable bool) (out []model.Vuln, ok bool) {
 	if !strings.HasPrefix(r.ID, "USN-") {
 		return nil, false
 	}
 	for _, a := range r.Affected {
 		ok = ok || len(a.DB.CVEs.CVEs) > 0
-		if !slices.ContainsFunc(m.Packages, func(n int) bool { return a.Package == (pkg{pkgs[n].Name, pkgs[n].Ecosystem}) }) {
+		if !a.Package.is(p) {
 			continue
 		}
 		for _, c := range a.DB.CVEs.CVEs {
 			one := record{Severity: c.Severity}
-			v := model.Vuln{ID: c.ID, Severity: rating(one, m, pkgs), Fixable: fixable}
+			v := model.Vuln{ID: c.ID, Severity: rating(one, p), Fixable: fixable}
 			if v.Severity == "" {
 				v.Severity = severity(one)
 			}
@@ -382,7 +495,7 @@ var bugfix = regexp.MustCompile(`^((AL|RL)(BA|EA)|USN)-`)
 
 // rating is the distribution's own severity, which takes into account how it
 // builds the package, or "" when it gives none.
-func rating(r record, m match, pkgs []model.Package) string {
+func rating(r record, p model.Package) string {
 	word := ""
 	for _, s := range r.Severity {
 		if s.Type == "Ubuntu" {
@@ -390,10 +503,8 @@ func rating(r record, m match, pkgs []model.Package) string {
 		}
 	}
 	for _, a := range r.Affected {
-		for _, n := range m.Packages {
-			if u, ok := a.More.Urgency.(string); ok && a.Package == (pkg{pkgs[n].Name, pkgs[n].Ecosystem}) {
-				word = u
-			}
+		if u, ok := a.More.Urgency.(string); ok && a.Package.is(p) {
+			word = u
 		}
 	}
 	switch strings.ToLower(word) {
@@ -449,7 +560,7 @@ func hasFix(r record, p model.Package) bool {
 	}
 	var spans []span
 	for _, a := range r.Affected {
-		if a.Package.Name != p.Name || a.Package.Ecosystem != p.Ecosystem {
+		if !a.Package.is(p) {
 			continue
 		}
 		for _, rg := range a.Ranges {

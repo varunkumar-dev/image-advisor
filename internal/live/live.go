@@ -169,8 +169,9 @@ func (c *Client) Support(ctx context.Context) (map[string][]model.Cycle, cache.I
 }
 
 // KEV returns CISA's known-exploited CVEs, from its website or its copy on GitHub.
+// The number in the key goes up when the checks before saving change.
 func (c *Client) KEV(ctx context.Context) ([]string, cache.Info, error) {
-	return saved(ctx, c.Cache, "kev", time.Hour, func(ctx context.Context) ([]string, error) {
+	return saved(ctx, c.Cache, "kev/2", time.Hour, func(ctx context.Context) ([]string, error) {
 		var errs []error
 		for _, url := range c.KEVURLs {
 			out, err := c.kev(ctx, url)
@@ -247,7 +248,7 @@ type Contents struct {
 // so it is looked up once. The number in the key goes up when sbom.Parse changes,
 // so that lists read the old way are not used.
 func (c *Client) Contents(ctx context.Context, repo, digest, arch string) (Contents, error) {
-	p, _, err := saved(ctx, c.Cache, "contents/3/"+repo+"@"+digest+"/"+arch, cache.Forever, func(ctx context.Context) (Contents, error) {
+	p, _, err := saved(ctx, c.Cache, "contents/4/"+repo+"@"+digest+"/"+arch, cache.Forever, func(ctx context.Context) (Contents, error) {
 		var p Contents
 		var err error
 		for _, m := range c.Mirrors {

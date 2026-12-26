@@ -207,6 +207,7 @@ func Recommend(s model.Snapshot, r model.Request, asOf time.Time) (model.Result,
 	res.Summary = summary(kept[0], r.Arch, s.KEV != nil)
 	res.Tiebreaker = tiebreaker(kept)
 	res.Why = why(kept, res)
+	ranked := kept
 	if len(kept) > r.MaxCandidates {
 		kept = kept[:r.MaxCandidates]
 	}
@@ -216,7 +217,7 @@ func Recommend(s model.Snapshot, r model.Request, asOf time.Time) (model.Result,
 	res.RunnersUp = append(res.RunnersUp, rest[:n]...)
 	res.OtherCompared = append(res.OtherCompared, rest[n:]...)
 	res.Warnings = append(res.Warnings, warnings(kept, mixed, r)...)
-	res.NextSteps = nextSteps(res)
+	res.NextSteps = nextSteps(ranked, len(kept))
 	return res, nil
 }
 
@@ -474,11 +475,11 @@ func score(i model.Image, s model.Snapshot, archs []string, w weights, asOf time
 	}
 	out.ScoreByArch = map[string]float64{}
 	lowest := math.Inf(1)
-	for _, a := range archs {
+	for n, a := range archs {
 		p, _ := platform(i, a)
 		// The largest download and the oldest build are shown, whichever
-		// processor type they are for.
-		if out.Rebuilt == "" || p.Created < out.Rebuilt {
+		// processor type they are for. The date is left out if one is unknown.
+		if n == 0 || p.Created < out.Rebuilt { // an unknown date is empty, and stays
 			out.Rebuilt = p.Created
 		}
 		out.SizeMB = max(out.SizeMB, p.SizeMB)
@@ -507,51 +508,72 @@ func score(i model.Image, s model.Snapshot, archs []string, w weights, asOf time
 
 // penalty adds up what the vulnerabilities of one build cost it.
 func penalty(vulns []model.Vuln, kev []string) float64 {
-	sum := 0.0
+	sum, exploited := 0.0, map[string]bool{}
 	for _, v := range vulns {
-		pts := severityPoints[v.Severity]
-		if pts == 0 {
-			pts = severityPoints["UNKNOWN"]
-		}
-		if !v.Fixable {
-			// Debian and Ubuntu list vulnerabilities that have no fix, but
-			// Alpine and others mostly do not. Counting them would punish the
-			// more open ones.
-			pts = 0
+		// Vulnerabilities with no fix cost nothing. Debian and Ubuntu list them,
+		// but Alpine and others mostly do not, so counting them would punish the
+		// more open ones.
+		if v.Fixable {
+			pts := severityPoints[v.Severity]
+			if pts == 0 {
+				pts = severityPoints["UNKNOWN"]
+			}
+			sum += pts
 		}
 		if slices.Contains(kev, v.ID) {
-			pts += exploitedPenalty
+			exploited[v.ID] = true
 		}
-		sum += pts
 	}
-	return sum
+	return sum + exploitedPenalty*float64(len(exploited))
 }
 
 // countVulns counts each vulnerability once. The same one can be worse, or lack
-// a fix, on only some processor types. How bad it is and whether it has a fix
-// are only ever read from the same build, so that a fix for one build does not
-// hide a problem in another.
+// a fix, in only some packages or on only some processor types. How bad it is and
+// whether it has a fix are only ever read from the same place, so that a fix in
+// one does not hide a problem in another.
 func countVulns(i model.Image, kev, archs []string) model.VulnSummary {
-	type finding struct{ fixed, unfixed, severeFixed, severeUnfixed bool }
-	out, all := model.VulnSummary{ByArch: map[string]model.VulnCount{}, KnownExploited: []string{}}, map[string]finding{}
+	out, all := model.VulnSummary{KnownExploited: []string{}}, []model.Vuln{}
+	if len(archs) > 1 {
+		out.ByArch = map[string]model.VulnCount{}
+	}
 	for _, a := range archs {
 		p, _ := platform(i, a)
-		var count model.VulnCount
-		for _, v := range p.Vulns {
-			count.Add(v)
-			f := all[v.ID]
-			f.fixed, f.unfixed = f.fixed || v.Fixable, f.unfixed || !v.Fixable
-			f.severeFixed, f.severeUnfixed = f.severeFixed || v.Severe() && v.Fixable, f.severeUnfixed || v.Severe() && !v.Fixable
-			all[v.ID] = f
+		all = append(all, p.Vulns...)
+		if len(archs) > 1 {
+			out.ByArch[a], _ = count(p.Vulns)
 		}
-		out.ByArch[a] = count
 	}
-	for id, f := range all {
+	out.VulnCount, out.PartlyFixable = count(all)
+	for _, v := range all {
+		if slices.Contains(kev, v.ID) {
+			out.KnownExploited = append(out.KnownExploited, v.ID)
+		}
+	}
+	slices.Sort(out.KnownExploited)
+	out.KnownExploited = slices.Compact(out.KnownExploited)
+	return out
+}
+
+// count counts each ID once. partly is how many have a fix in only some of the
+// places that they are listed for.
+func count(vulns []model.Vuln) (out model.VulnCount, partly int) {
+	type finding struct{ fixed, unfixed, severeFixed, severeUnfixed bool }
+	all := map[string]finding{}
+	for _, v := range vulns {
+		f := all[v.ID]
+		if v.Fixable {
+			f.fixed, f.severeFixed = true, f.severeFixed || v.Severe()
+		} else {
+			f.unfixed, f.severeUnfixed = true, f.severeUnfixed || v.Severe()
+		}
+		all[v.ID] = f
+	}
+	for _, f := range all {
 		out.Total++
 		if f.fixed {
 			out.Fixable++
 			if f.unfixed {
-				out.PartlyFixable++
+				partly++
 			}
 		}
 		if f.severeUnfixed {
@@ -559,15 +581,8 @@ func countVulns(i model.Image, kev, archs []string) model.VulnSummary {
 		} else if f.severeFixed {
 			out.FixableCritHigh++
 		}
-		if slices.Contains(kev, id) {
-			out.KnownExploited = append(out.KnownExploited, id)
-		}
 	}
-	slices.Sort(out.KnownExploited)
-	if len(archs) == 1 {
-		out.ByArch = nil
-	}
-	return out
+	return out, partly
 }
 
 func clamp(v float64) float64         { return max(0, min(1, v)) }
@@ -616,7 +631,7 @@ func summary(pick model.Scored, archs []string, kevRead bool) string {
 		out += fmt.Sprintf("%d can be fixed by an update, including %d critical or high.", v.Fixable, v.FixableCritHigh)
 	}
 	if v.PartlyFixable > 0 {
-		out += fmt.Sprintf(" For %d of those, only some processor types have the fix.", v.PartlyFixable)
+		out += fmt.Sprintf(" For %d of those, the fix does not cover every package or processor type that is affected.", v.PartlyFixable)
 	}
 	if v.UnfixedCritHigh > 0 {
 		out += fmt.Sprintf(" %d critical or high have no fix yet.", v.UnfixedCritHigh)
@@ -835,19 +850,26 @@ func warnings(kept []model.Scored, mixed bool, r model.Request) []string {
 	return out
 }
 
-func nextSteps(res model.Result) []string {
+// nextSteps needs every ranked image, because the best fallback can be one that
+// MaxCandidates leaves out of the answer. Only the first few are shown.
+func nextSteps(ranked []model.Scored, shown int) []string {
 	out := []string{
-		"Use this exact line in the Dockerfile: FROM " + res.Pick.Pinned,
+		"Use this exact line in the Dockerfile: FROM " + ranked[0].Pinned,
 		"Build the application and run its tests on this image.",
 	}
-	others := slices.Concat(res.RunnersUp, res.OtherCompared)
-	if len(others) == 0 {
+	if len(ranked) == 1 {
 		return out
 	}
-	for _, i := range others {
-		if len(i.Vulns.KnownExploited) == 0 {
-			return append(out, "If the build or tests fail because of the image, try the next one: "+i.Pinned)
+	const failed = "If the build or tests fail because of the image, "
+	for n, i := range ranked[1:] {
+		if len(i.Vulns.KnownExploited) > 0 {
+			continue
 		}
+		step := failed + "try the next one: " + i.Pinned
+		if n+1 >= shown {
+			step += fmt.Sprintf(" (it scored %.1f, and max_candidates left it out of this answer)", i.Score)
+		}
+		return append(out, step)
 	}
-	return append(out, "If the build or tests fail because of the image, ask the user what to do. Every other image that was compared contains a vulnerability that is being used in attacks and has no fix yet.")
+	return append(out, failed+"ask the user what to do. Every other image that fits contains a vulnerability that is being used in attacks and has no fix yet.")
 }
