@@ -101,8 +101,8 @@ type pkg struct {
 }
 
 // Vulns returns the known vulnerabilities of the packages, sorted by ID.
-// complete is false when the details of some could not be read; those are still
-// returned, with unknown severity.
+// complete is false when the details of some could not be read. Those are still
+// returned, but their severity and whether they have a fix are not known.
 func (c *Client) Vulns(ctx context.Context, pkgs []model.Package) (found []model.Vuln, complete bool, info cache.Info, err error) {
 	if len(pkgs) == 0 {
 		return []model.Vuln{}, true, cache.Info{At: time.Now()}, nil
@@ -311,21 +311,23 @@ func (c *Client) vulns(ctx context.Context, id string, m match, pkgs []model.Pac
 		own = severity(r)
 	}
 	var out []model.Vuln
+	var failed []error
 	for _, cve := range ids {
 		v := model.Vuln{ID: cve, Severity: own, Fixable: fixable}
 		if cve != id && strings.HasPrefix(cve, "CVE-") && (own == "UNKNOWN" || len(ids) > 1) {
 			// The record leaves severity to the CVE, or gives one for all. A
-			// missing CVE record just means the severity stays as it is.
+			// missing CVE record just means the severity stays as it is, but one
+			// that cannot be read could be worse than it looks.
 			var up record
-			if c.get(ctx, cve, "", upstreamTTL, &up) == nil {
-				if s := severity(up); s != "UNKNOWN" {
-					v.Severity = s
-				}
+			if err := c.get(ctx, cve, "", upstreamTTL, &up); err != nil {
+				failed = append(failed, err)
+			} else if s := severity(up); s != "UNKNOWN" {
+				v.Severity = s
 			}
 		}
 		out = append(out, v)
 	}
-	return out, nil
+	return out, errors.Join(failed...)
 }
 
 // Advisories that fix bugs or add features, not vulnerabilities.
@@ -365,7 +367,8 @@ func rating(r record, m match, pkgs []model.Package) string {
 func (c *Client) get(ctx context.Context, id, modified string, ttl time.Duration, r *record) error {
 	b, _, err := c.Cache.Get(ctx, "osv/record/"+id+"@"+modified, ttl, func(ctx context.Context) ([]byte, error) {
 		var full record
-		if err := c.do(ctx, http.MethodGet, "/v1/vulns/"+url.PathEscape(id), nil, &full); err != nil {
+		err := c.do(ctx, http.MethodGet, "/v1/vulns/"+url.PathEscape(id), nil, &full)
+		if err != nil && !(ttl == upstreamTTL && errors.Is(err, errNotFound)) { // many CVEs have no record of their own
 			return nil, err
 		}
 		return json.Marshal(full) // only the fields used here
@@ -453,6 +456,8 @@ func cvss(vector string) (float64, bool) {
 	return 0, false
 }
 
+var errNotFound = errors.New("osv: not found")
+
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {
@@ -472,6 +477,9 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("%w: %s", errNotFound, path)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("osv: %s returned %s", path, resp.Status)
 	}

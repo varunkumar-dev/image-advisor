@@ -46,6 +46,9 @@ type Image struct {
 	Repo    string `json:"repo"`
 	Tag     string `json:"tag"`
 	Version string `json:"version"`
+	// Patch is the exact version that the tag holds now, such as 3.13.9, or
+	// empty when the names of the image do not say.
+	Patch   string `json:"patch,omitempty"`
 	Variant string `json:"variant,omitempty"` // such as jre or fpm; empty for the plain image
 	// VariantNames are all the names Docker gives this variant.
 	VariantNames []string `json:"variant_names,omitempty"`
@@ -59,6 +62,8 @@ type Image struct {
 	HasShell  bool       `json:"has_shell"`
 	Publisher string     `json:"publisher"` // official, verified or community
 	Platforms []Platform `json:"platforms"`
+	// Alternatives are the same thing built on other distribution releases.
+	Alternatives []Image `json:"-"`
 }
 
 // Ref is the image name with its tag.
@@ -130,6 +135,7 @@ type Result struct {
 type Scored struct {
 	Image     string      `json:"image"`
 	Pinned    string      `json:"pinned"`
+	Version   string      `json:"version,omitempty"`
 	Variant   string      `json:"variant"`
 	OS        string      `json:"os"`
 	Libc      string      `json:"libc"`
@@ -151,7 +157,8 @@ type Breakdown struct {
 	Size     float64 `json:"size"`
 }
 
-// VulnSummary counts the vulnerabilities behind a score.
+// VulnSummary counts the vulnerabilities behind a score. With several processor
+// types, the counts are those of the worst one, and KnownExploited covers all.
 type VulnSummary struct {
 	Total           int      `json:"total"`
 	Fixable         int      `json:"fixable"`

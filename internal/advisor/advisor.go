@@ -22,6 +22,7 @@ import (
 const (
 	refuseAge  = 7 * 24 * time.Hour
 	maxLookups = 12 // images looked inside for one request
+	maxOthers  = 2  // builds on another distribution release tried in place of one image
 )
 
 // Source is what the advisor asks the network for.
@@ -152,12 +153,21 @@ func (a *Advisor) describe(ctx context.Context, family string, asOf time.Time, e
 		wg      sync.WaitGroup
 		errs    = make([]error, 4)
 	)
-	wg.Add(4)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		var i cache.Info
-		if library, i, errs[0] = a.Source.Library(ctx); errs[0] == nil {
-			ev.add("Docker's image list", i)
+		if library, i, errs[0] = a.Source.Library(ctx); errs[0] != nil {
+			return
+		}
+		ev.add("Docker's image list", i)
+		// The name goes in an address, so it has to be a public one. A mistyped
+		// or private name never leaves the computer.
+		if library[family] == "" {
+			return
+		}
+		if notice, i, errs[3] = a.Source.Notice(ctx, family); errs[3] == nil {
+			ev.add("Docker's deprecation notices", i)
 		}
 	}()
 	go func() {
@@ -172,16 +182,6 @@ func (a *Advisor) describe(ctx context.Context, family string, asOf time.Time, e
 		var i cache.Info
 		if s.KEV, i, errs[2] = a.Source.KEV(ctx); errs[2] == nil {
 			ev.add("CISA's known-exploited list", i)
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		if family == "" {
-			return
-		}
-		var i cache.Info
-		if notice, i, errs[3] = a.Source.Notice(ctx, family); errs[3] == nil {
-			ev.add("Docker's deprecation notices", i)
 		}
 	}()
 	wg.Wait()
@@ -229,62 +229,92 @@ func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Req
 		todo = todo[:maxLookups]
 	}
 
-	type outcome struct {
-		problem  string
-		err      error
-		complete bool
-	}
-	results := make([]outcome, len(todo))
 	report, _ := ctx.Value(progressKey{}).(func(done, total int))
 	if report == nil {
 		report = func(int, int) {}
 	}
-	report(0, len(todo))
+	failed := 0
+	settle := func(tried []model.Image, results []outcome) {
+		for n, img := range tried {
+			at := slices.IndexFunc(s.Images, func(i model.Image) bool { return i.Tag == img.Tag })
+			o := results[n]
+			switch {
+			case errors.Is(o.err, errIncomplete):
+				o.problem = o.err.Error()
+				failed++
+			case o.err != nil && ctx.Err() != nil:
+				o.problem = "it is large and still being read; ask again in a minute"
+				failed++
+			case o.err != nil:
+				o.problem = "it could not be looked up: " + firstLine(o.err)
+				failed++
+			case o.problem == "":
+				s.Images[at] = img
+				continue
+			}
+			s.Unsupported = append(s.Unsupported, model.Unsupported{Family: r.Family, Image: img.Ref(), Reason: o.problem})
+			s.Images = slices.Delete(s.Images, at, at+1)
+		}
+	}
+	results := a.look(ctx, todo, r.Arch, support, asOf, ev, 0, report)
+	settle(todo, results)
+
+	// Another distribution release can fit where the usual one does not.
+	var others []model.Image
+	skipped := 0
+	for n, img := range todo {
+		if o := results[n]; o.err != nil || (o.problem == "" && !engine.WrongDistribution(img, r)) {
+			continue
+		}
+		fits := engine.Alternatives(*s, img, r, asOf)
+		take := min(len(fits), maxOthers, maxLookups-len(todo)-len(others))
+		others = append(others, fits[:take]...)
+		skipped += len(fits) - take
+	}
+	if len(others) > 0 {
+		s.Images = append(s.Images, others...)
+		settle(others, a.look(ctx, others, r.Arch, support, asOf, ev, len(todo), report))
+	}
+	if skipped > 0 {
+		notes = append(notes, fmt.Sprintf("%d more builds on other distribution releases might fit, but were not compared.", skipped))
+	}
+	if failed > 0 {
+		notes = append(notes, fmt.Sprintf("%d of %d images could not be looked up and were left out; see rejected.", failed, len(todo)+len(others)))
+	}
+	return notes
+}
+
+// outcome says why an image cannot be recommended: it has a problem of its own,
+// or the lookup failed.
+type outcome struct {
+	problem string
+	err     error
+}
+
+// look fills in several images at the same time. before is the number of images
+// that an earlier call has done.
+func (a *Advisor) look(ctx context.Context, images []model.Image, archs []string, support map[string][]model.Cycle, asOf time.Time, ev *evidence, before int, report func(done, total int)) []outcome {
+	results := make([]outcome, len(images))
+	report(before, before+len(images))
 	var (
 		wg   sync.WaitGroup
 		mu   sync.Mutex
-		done int
+		done = before
 	)
-	for n := range todo {
+	for n := range images {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			o := &results[n]
-			o.problem, o.complete, o.err = a.fill(ctx, &todo[n], r.Arch, support, asOf, ev)
+			o.problem, o.err = a.fill(ctx, &images[n], archs, support, asOf, ev)
 			mu.Lock()
 			defer mu.Unlock()
 			done++
-			report(done, len(todo))
+			report(done, before+len(images))
 		}()
 	}
 	wg.Wait()
-
-	incomplete, failed := false, 0
-	for n, img := range todo {
-		at := slices.IndexFunc(s.Images, func(i model.Image) bool { return i.Tag == img.Tag })
-		o := results[n]
-		switch {
-		case o.err != nil && ctx.Err() != nil:
-			o.problem = "it is large and still being read; ask again in a minute"
-			failed++
-		case o.err != nil:
-			o.problem = "it could not be looked up: " + firstLine(o.err)
-			failed++
-		case o.problem == "":
-			s.Images[at] = img
-			incomplete = incomplete || !o.complete
-			continue
-		}
-		s.Unsupported = append(s.Unsupported, model.Unsupported{Family: r.Family, Image: img.Ref(), Reason: o.problem})
-		s.Images = slices.Delete(s.Images, at, at+1)
-	}
-	if failed > 0 {
-		notes = append(notes, fmt.Sprintf("%d of %d images could not be looked up and were left out; see rejected.", failed, len(todo)))
-	}
-	if incomplete {
-		notes = append(notes, "Not every vulnerability detail could be read, so some vulnerabilities may be missing or have unknown severity.")
-	}
-	return notes
+	return results
 }
 
 func firstLine(err error) string {
@@ -295,11 +325,15 @@ func firstLine(err error) string {
 	return line
 }
 
+// errIncomplete means that some vulnerabilities, or whether they have a fix, are
+// not known. Such an image would look better than it is.
+var errIncomplete = errors.New("not every vulnerability detail could be read; ask again in a minute")
+
 // fill looks up the digest, the contents and the vulnerabilities of an image.
-func (a *Advisor) fill(ctx context.Context, img *model.Image, archs []string, support map[string][]model.Cycle, asOf time.Time, ev *evidence) (problem string, complete bool, err error) {
+func (a *Advisor) fill(ctx context.Context, img *model.Image, archs []string, support map[string][]model.Cycle, asOf time.Time, ev *evidence) (problem string, err error) {
 	digest, info, err := a.Source.Digest(ctx, img.Repo, img.Tag)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	ev.add("The image registry", info)
 	img.Digest = digest
@@ -334,7 +368,8 @@ func (a *Advisor) fill(ctx context.Context, img *model.Image, archs []string, su
 	}
 	wg.Wait()
 
-	complete = true
+	var systems, versions, libcs []string
+	img.HasShell, img.OSEnded = true, false
 	for n, p := range img.Platforms {
 		if !slices.Contains(archs, p.Arch) {
 			continue
@@ -342,19 +377,31 @@ func (a *Advisor) fill(ctx context.Context, img *model.Image, archs []string, su
 		o := reads[n]
 		switch {
 		case errors.Is(o.err, osv.ErrNoData):
-			return o.err.Error(), false, nil
+			return o.err.Error(), nil
 		case o.err != nil:
-			return "", false, o.err
+			return "", o.err
 		case o.contents.Problem != "":
-			return o.contents.Problem, false, nil
+			return o.contents.Problem, nil
+		case len(o.contents.Packages) == 0:
+			return "its contents list names no software that can be checked", nil
+		case !o.complete:
+			return "", errIncomplete
 		}
 		ev.add("OSV", o.info)
-		complete = complete && o.complete
 		c := o.contents
 		img.Platforms[n] = c.Platform
-		img.OS, img.OSVersion, img.Libc, img.HasShell = c.OS, c.OSVersion, c.Libc, c.HasShell
+		systems, versions, libcs = append(systems, c.OS), append(versions, c.OSVersion), append(libcs, c.Libc)
+		img.HasShell = img.HasShell && c.HasShell
+		line := official.Line(c.OSVersion, support[distributions[c.OS]])
+		img.OSEnded = img.OSEnded || line.Over(asOf.Format("2006-01-02"))
 	}
-	line := official.Line(img.OSVersion, support[distributions[img.OS]])
-	img.OSEnded = line.Over(asOf.Format("2006-01-02"))
-	return "", complete, nil
+	img.OS, img.OSVersion, img.Libc = each(systems), each(versions), each(libcs)
+	return "", nil
+}
+
+// each describes something that can differ between the builds for each processor
+// type. A mix, such as "glibc and musl", fits no request for just one of them.
+func each(values []string) string {
+	slices.Sort(values)
+	return strings.Join(slices.Compact(values), " and ")
 }

@@ -3,6 +3,9 @@ package cache
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -45,5 +48,55 @@ func TestSlowFetchFinishesForTheNextRequest(t *testing.T) {
 	close(release)
 	if b, _, err := c.Get(context.Background(), "k", Forever, fetch); err != nil || string(b) != "late" {
 		t.Fatalf("%q %v", b, err)
+	}
+}
+
+func TestCleanupOnlyRemovesOurOldFiles(t *testing.T) {
+	dir := t.TempDir()
+	hash := strings.Repeat("ab", 32)
+	old := time.Now().Add(-2 * keep)
+	put := func(path string, at time.Time) string {
+		path = filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	gone := []string{put(ours+"/ab/"+hash, old), put(ours+"/ab/.tmp-1", old)}
+	stay := []string{
+		put(ours+"/ab/"+strings.Repeat("ab", 31)+"cd", time.Now()),
+		put("notes.txt", old), put("project/src/main.go", old),
+		put("ab/"+hash, old), // another program can name its files the same way
+		put(ours+"/notes.txt", old), put(ours+"/ab/notes.txt", old), put(ours+"/cd/"+hash, old), put(ours+"/ab/cd/"+hash, old),
+	}
+	outside := put("elsewhere/"+hash, old)
+	if err := os.Symlink(filepath.Dir(outside), filepath.Join(dir, ours, "ef")); err == nil {
+		stay = append(stay, outside)
+	}
+	New(dir)
+	for _, p := range gone {
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("%s was kept", p)
+		}
+	}
+	for _, p := range stay {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s was removed", p)
+		}
+	}
+	// A folder that is really a link to somebody else's is left alone.
+	linked := t.TempDir()
+	if err := os.Symlink(filepath.Join(dir, "elsewhere"), filepath.Join(linked, ours)); err == nil {
+		put("elsewhere/ab/"+hash, old)
+		New(linked)
+		if _, err := os.Stat(filepath.Join(dir, "elsewhere", "ab", hash)); err != nil {
+			t.Error("cleanup followed a link")
+		}
 	}
 }

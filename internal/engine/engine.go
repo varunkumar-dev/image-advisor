@@ -298,9 +298,16 @@ func otherVariants(s model.Snapshot, f model.Family, r model.Request, want strin
 }
 
 // inLine reports whether a requested version belongs to a release line: 3.13.2
-// and 3 both match 3.13, but 3.1 does not.
+// and 3 both match 3.13, but 3.1 does not. otherPatch then compares 3.13.2 with
+// what the line holds now.
 func inLine(want, line string) bool {
 	return want == line || strings.HasPrefix(want, line+".") || strings.HasPrefix(line, want+".")
+}
+
+// otherPatch reports whether an exact version was asked for, such as 3.13.2, and
+// the image is known to hold another one of the same line.
+func otherPatch(want string, i model.Image) bool {
+	return strings.HasPrefix(want, i.Version+".") && i.Patch != "" && !inLine(want, i.Patch)
 }
 
 func platform(i model.Image, arch string) (model.Platform, bool) {
@@ -331,6 +338,27 @@ func Candidates(s model.Snapshot, r model.Request, asOf time.Time) []model.Image
 	return out
 }
 
+// WrongDistribution reports whether an image that was looked inside is on a
+// distribution release that the request rules out.
+func WrongDistribution(i model.Image, r model.Request) bool {
+	return i.OSEnded || (r.OS != "any" && r.OS != i.OS) || (r.Libc != "any" && r.Libc != i.Libc)
+}
+
+// Alternatives returns the builds of an image on other distribution releases that
+// could fit the request, going by their names. Docker lists the newest first.
+func Alternatives(s model.Snapshot, i model.Image, r model.Request, asOf time.Time) []model.Image {
+	var out []model.Image
+	for _, o := range i.Alternatives {
+		system := official.Distribution(o.Tag)
+		if filter, _ := rejectByName(o, s.Families[r.Family], r, r.Version, asOf); filter != "" ||
+			(r.OS != "any" && r.OS != system) || (r.Libc != "any" && (r.Libc == "musl") != (system == "alpine")) {
+			continue
+		}
+		out = append(out, o)
+	}
+	return out
+}
+
 // WithVersion fills in the version to use when the request names none. It must
 // be settled before the lookups, which can remove images.
 func WithVersion(s model.Snapshot, r model.Request, asOf time.Time) model.Request {
@@ -349,6 +377,8 @@ func rejectByName(i model.Image, f model.Family, r model.Request, want string, a
 		return "version", "has no version in its name"
 	case want != "" && !inLine(want, i.Version):
 		return "version", fmt.Sprintf("is version %s, not %s", i.Version, want)
+	case otherPatch(want, i):
+		return "version", fmt.Sprintf("is version %s, not %s", i.Patch, want)
 	case !hasVariant(i, r.Variant, f.DefaultVariant):
 		return "variant", "is the " + variantName(i.Variant) + " variant"
 	case !slices.Contains(r.Sources, i.Publisher):
@@ -396,15 +426,18 @@ func reject(i model.Image, s model.Snapshot, f model.Family, r model.Request, wa
 }
 
 func score(i model.Image, s model.Snapshot, archs []string, w weights, unfixed float64, asOf time.Time) model.Scored {
-	out := model.Scored{Image: i.Ref(), Pinned: i.Pinned(), Variant: variantName(i.Variant), OS: i.OS + " " + i.OSVersion, Libc: i.Libc, HasShell: i.HasShell}
-	worst := -1.0
+	out := model.Scored{Image: i.Ref(), Pinned: i.Pinned(), Version: i.Version, Variant: variantName(i.Variant), OS: i.OS + " " + i.OSVersion, Libc: i.Libc, HasShell: i.HasShell}
+	if i.Patch != "" {
+		out.Version = i.Patch
+	}
+	worst, exploited := -1.0, []string{}
 	for _, a := range archs {
 		p, _ := platform(i, a)
 		if out.Rebuilt == "" || p.Created < out.Rebuilt {
 			out.Rebuilt = p.Created
 		}
 		out.SizeMB = max(out.SizeMB, p.SizeMB)
-		sum := model.VulnSummary{KnownExploited: []string{}}
+		sum := model.VulnSummary{}
 		penalty := 0.0
 		for _, v := range p.Vulns {
 			sum.Total++
@@ -421,16 +454,18 @@ func score(i model.Image, s model.Snapshot, archs []string, w weights, unfixed f
 				pts *= unfixed
 			}
 			if slices.Contains(s.KEV, v.ID) {
-				sum.KnownExploited = append(sum.KnownExploited, v.ID)
+				exploited = append(exploited, v.ID)
 				pts += exploitedPenalty
 			}
 			penalty += pts
 		}
-		sort.Strings(sum.KnownExploited)
 		if penalty > worst {
 			worst, out.Vulns = penalty, sum
 		}
 	}
+	// One that is only in the other build must not go unmentioned.
+	slices.Sort(exploited)
+	out.Vulns.KnownExploited = slices.Compact(exploited)
 	clamp := func(v float64) float64 { return max(0, min(1, v)) }
 	b := model.Breakdown{Security: w.security / (1 + worst/penaltyScale)}
 	if t, err := time.Parse(dateLayout, out.Rebuilt); err == nil {
@@ -594,14 +629,27 @@ func versionProblem(s model.Snapshot, r model.Request, f model.Family, asOf time
 			continue
 		}
 		if !ended(c, asOf) {
-			var have []string
+			var have, patches []string
+			fits := false
 			for _, i := range s.Images {
 				if i.Family == r.Family && inLine(r.Version, i.Version) {
-					return ""
+					if otherPatch(r.Version, i) {
+						patches = append(patches, i.Patch)
+					} else {
+						fits = true
+					}
 				}
 				if i.Family == r.Family {
 					have = append(have, i.Version)
 				}
+			}
+			if fits {
+				return ""
+			}
+			if len(patches) > 0 {
+				slices.Sort(patches)
+				return fmt.Sprintf("Docker's current %s %s images hold %s, not %s. Older exact versions are no longer rebuilt, so they are not recommended. Ask for version %s to use the current one.",
+					r.Family, c.Name, strings.Join(slices.Compact(patches), " and "), r.Version, c.Name)
 			}
 			slices.Sort(have)
 			return fmt.Sprintf("%s version %s is supported, but Docker publishes no image for it. Published versions: %s.", r.Family, r.Version, strings.Join(slices.Compact(have), ", "))
@@ -670,7 +718,10 @@ func warnings(kept []model.Scored, mixed bool, r model.Request) []string {
 	if mixed {
 		out = append(out, "The compared images use different Linux distributions, and not all of them list vulnerabilities that have no fix. So those do not affect the scores, unless they are being used in attacks, and the totals are not directly comparable.")
 	}
-	if pick.Libc == "musl" && r.Libc == "any" {
+	if strings.HasPrefix(r.Version, pick.Version+".") {
+		out = append(out, fmt.Sprintf("The names of the image only say version %s, so check that it holds %s.", pick.Version, r.Version))
+	}
+	if strings.Contains(pick.Libc, "musl") && r.Libc == "any" {
 		out = append(out, "The pick uses musl, not glibc. Some prebuilt packages do not support musl; if the build fails, use a glibc runner-up.")
 	}
 	if !pick.HasShell && r.NeedsShell == "unknown" {

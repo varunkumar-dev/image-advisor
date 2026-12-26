@@ -83,7 +83,7 @@ func TestSlowImageIsReadyNextTime(t *testing.T) {
 
 // Whatever fails, an image is never recommended without its evidence.
 func TestSourceFailures(t *testing.T) {
-	for source, want := range map[string]string{"library": "error", "support": "error", "notes": "error", "registry": "no pick", "osv": "no pick", "kev": "warning", "osv details": "warning"} {
+	for source, want := range map[string]string{"library": "error", "support": "error", "notes": "error", "registry": "no pick", "osv": "no pick", "osv details": "no pick", "kev": "warning"} {
 		w := livetest.New(t)
 		w.Down(source, true)
 		res, err := advise(w.Client(t.TempDir())).Recommend(ctx, model.Request{Family: "python", Libc: "glibc"})
@@ -93,7 +93,7 @@ func TestSourceFailures(t *testing.T) {
 			got = "error"
 		case res.Pick == nil:
 			got = "no pick"
-		case strings.Contains(strings.Join(res.Warnings, "\n"), "CISA") || strings.Contains(strings.Join(res.Warnings, "\n"), "detail could be read"):
+		case strings.Contains(strings.Join(res.Warnings, "\n"), "CISA"):
 			got = "warning"
 		}
 		if got != want {
@@ -252,4 +252,111 @@ func TestProcessorTypesAreReadTogether(t *testing.T) {
 	if !slices.Equal(steps, []int{0, 1, 2}) {
 		t.Fatalf("progress %v", steps)
 	}
+}
+
+// partly has one image whose vulnerability details cannot all be read.
+type partly struct{ *live.Client }
+
+func (p partly) Vulns(ctx context.Context, pkgs []model.Package) ([]model.Vuln, bool, cache.Info, error) {
+	v, _, i, err := p.Client.Vulns(ctx, pkgs)
+	return v, !slices.ContainsFunc(pkgs, func(p model.Package) bool { return p.Ecosystem == "Debian:13" }), i, err
+}
+
+func TestMissingDetailsNeverHelp(t *testing.T) {
+	res, err := advise(partly{livetest.New(t).Client(t.TempDir())}).Recommend(ctx, model.Request{Family: "python"})
+	if err != nil || res.Pick.Image != "python:3.13-alpine" || !strings.HasPrefix(reason(res, "python:3.13-slim"), "cannot-check: not every vulnerability detail") {
+		t.Fatalf("%v %+v", err, res)
+	}
+}
+
+func TestEmptyListIsNeverClean(t *testing.T) {
+	c := livetest.New(t).Client(t.TempDir())
+	// The version of a program built from source is often unknown.
+	c.Generate = func(context.Context, string) ([]byte, error) {
+		return livetest.SBOM("pkg:golang/example.com/app@(devel)"), nil
+	}
+	res, err := advise(c).Recommend(ctx, model.Request{Family: "python"})
+	if err != nil || !strings.Contains(reason(res, "python:3.13-alpine"), "names no software") {
+		t.Fatalf("%v %+v", err, res)
+	}
+}
+
+func TestPrivateNamesStayHere(t *testing.T) {
+	w := livetest.New(t)
+	if _, err := advise(w.Client(t.TempDir())).Recommend(ctx, model.Request{Family: "our-secret-app"}); err == nil {
+		t.Fatal("no error")
+	}
+	if n := w.Calls("notes"); n != 0 {
+		t.Fatalf("the name was sent %d times", n)
+	}
+}
+
+// uneven makes the build for one processor type differ from the other.
+type uneven struct {
+	*live.Client
+	odd string
+}
+
+func (u uneven) Contents(ctx context.Context, repo, digest, arch string) (live.Contents, error) {
+	c, err := u.Client.Contents(ctx, repo, digest, arch)
+	if arch == u.odd {
+		c.OS, c.OSVersion, c.Libc, c.HasShell = "alpine", "3.9", "musl", false
+	}
+	return c, err
+}
+
+func (u uneven) Support(ctx context.Context) (map[string][]model.Cycle, cache.Info, error) {
+	m, i, err := u.Client.Support(ctx)
+	m["alpine"] = append(m["alpine"], model.Cycle{Name: "3.9", EOL: "2020-11-01"})
+	return m, i, err
+}
+
+func TestEveryProcessorTypeHasToFit(t *testing.T) {
+	c := livetest.New(t).Client(t.TempDir())
+	for _, odd := range []string{"amd64", "arm64"} {
+		img := model.Image{Repo: "python", Tag: "3.13-slim", Platforms: []model.Platform{{Arch: "amd64"}, {Arch: "arm64"}}}
+		a := advise(uneven{c, odd})
+		support, _, err := a.Source.Support(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		problem, err := a.fill(ctx, &img, []string{"amd64", "arm64"}, support, now, &evidence{stale: map[string]time.Time{}, used: map[string]bool{}})
+		if err != nil || problem != "" || img.HasShell || !img.OSEnded || img.OS != "alpine and debian" || img.Libc != "glibc and musl" {
+			t.Errorf("%s: %v %q %+v", odd, err, problem, img)
+		}
+	}
+}
+
+func TestAnotherDistributionReleaseIsTried(t *testing.T) {
+	// 3.13 itself is on Debian testing, which nobody can check.
+	c := livetest.New(t).Client(t.TempDir())
+	res, err := advise(other{c}).Recommend(ctx, model.Request{Family: "python", Libc: "glibc"})
+	if err != nil || reason(res, "python:3.13") == "" || res.Pick == nil {
+		t.Fatalf("%v %+v", err, res)
+	}
+	if got := []string{res.Pick.Image, res.RunnersUp[0].Image}; !slices.Contains(got, "python:3.13-bookworm") || slices.Contains(got, "python:3.13-ubi9") {
+		t.Fatalf("compared %v", got)
+	}
+	// It is not needed when the usual build does.
+	res, err = advise(other{c}).Recommend(ctx, model.Request{Family: "python", Libc: "musl"})
+	if err != nil || reason(res, "python:3.13-bookworm") != "" {
+		t.Fatalf("%v %+v", err, res.Rejected)
+	}
+}
+
+// other adds builds of 3.13 on more distribution releases. The one on bookworm
+// holds the same as 3.13-slim.
+type other struct{ *live.Client }
+
+func (o other) Library(ctx context.Context) (map[string]string, cache.Info, error) {
+	m, i, err := o.Client.Library(ctx)
+	m["python"] += "\nTags: 3.13.9-ubi9, 3.13-ubi9\nArchitectures: amd64\n\nTags: 3.13.9-bookworm, 3.13-bookworm\nArchitectures: amd64\n"
+	return m, i, err
+}
+
+func (o other) Digest(ctx context.Context, repo, tag string) (string, cache.Info, error) {
+	if tag == "3.13-bookworm" {
+		tag = "3.13-slim"
+	}
+	return o.Client.Digest(ctx, repo, tag)
 }

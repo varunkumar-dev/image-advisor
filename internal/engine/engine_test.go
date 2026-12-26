@@ -468,3 +468,34 @@ func TestSplitVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestExactVersion(t *testing.T) {
+	patch := func(p string) model.Snapshot { return snap(small("3.13", func(i *model.Image) { i.Patch = p })) }
+	res := run(t, patch("3.13.9"), model.Request{Version: "3.13.2"})
+	if res.Pick != nil || !strings.Contains(res.Message, "hold 3.13.9, not 3.13.2") || !strings.Contains(res.Message, "Ask for version 3.13 ") {
+		t.Fatalf("%+v", res)
+	}
+	for _, v := range []string{"3", "3.13", "3.13.9"} {
+		if res := run(t, patch("3.13.9"), model.Request{Version: v}); res.Pick == nil || res.Pick.Version != "3.13.9" || len(res.Warnings) != 0 {
+			t.Errorf("%s: %+v", v, res)
+		}
+	}
+	// Some images do not say which patch they hold.
+	if res := run(t, patch(""), model.Request{Version: "3.13.2"}); res.Pick == nil || !strings.Contains(strings.Join(res.Warnings, " "), "check that it holds 3.13.2") {
+		t.Errorf("%+v", res)
+	}
+}
+
+func TestExploitedOnEitherPlatformIsShown(t *testing.T) {
+	i := small("x", func(i *model.Image) {
+		i.Platforms[0].Vulns = []model.Vuln{{ID: "CVE-1", Severity: "LOW"}}
+		i.Platforms = append(i.Platforms, model.Platform{Arch: "arm64", Digest: "sha256:arm64", SizeMB: 40, Created: "2026-12-20",
+			Vulns: []model.Vuln{{ID: "CVE-2", Severity: "CRITICAL"}, {ID: "CVE-3", Severity: "CRITICAL", Fixable: true}}})
+	})
+	s := snap(i)
+	s.KEV = []string{"CVE-1", "CVE-2"}
+	res := run(t, s, model.Request{Arch: []string{"amd64", "arm64"}})
+	if got := res.Pick.Vulns; !reflect.DeepEqual(got.KnownExploited, []string{"CVE-1", "CVE-2"}) || got.Total != 2 {
+		t.Fatalf("%+v", got)
+	}
+}
