@@ -94,7 +94,9 @@ type Package struct {
 	Version   string `json:"version"`
 }
 
-// Vuln is one vulnerability, merged across the packages it affects.
+// Vuln is one vulnerability in an image. One that has a fix for only some of the
+// packages it affects is listed twice, once with Fixable and once without, each
+// with the worst severity among those packages.
 type Vuln struct {
 	ID       string `json:"id"`
 	Severity string `json:"severity"` // CRITICAL, HIGH, MEDIUM, LOW or UNKNOWN
@@ -199,9 +201,9 @@ func (c *VulnCount) Add(v Vuln) {
 // counts as unfixed if it is that bad, without a fix, on any of them.
 type VulnSummary struct {
 	VulnCount
-	// PartlyFixable is how many of the fixable ones have no fix on some of the
-	// processor types they affect.
-	PartlyFixable  int      `json:"fixable_on_some_arch,omitempty"`
+	// PartlyFixable is how many of the fixable ones have no fix for some of the
+	// packages or processor types they affect.
+	PartlyFixable  int      `json:"partly_fixable,omitempty"`
 	KnownExploited []string `json:"known_exploited"`
 	// ByArch is left out when there is only one processor type.
 	ByArch map[string]VulnCount `json:"by_arch,omitempty"`

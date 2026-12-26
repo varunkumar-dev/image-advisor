@@ -98,7 +98,7 @@ func TestSameCVEFromTwoRecordsCountsOnce(t *testing.T) {
 			return
 		}
 		sev := map[string]string{"/v1/vulns/GHSA-1": "HIGH", "/v1/vulns/GHSA-2": "LOW"}[r.URL.Path]
-		fmt.Fprintf(w, `{"id":%q,"aliases":["CVE-2026-1"],"affected":[{}],"database_specific":{"severity":%q}}`, r.URL.Path[len("/v1/vulns/"):], sev)
+		fmt.Fprintf(w, `{"id":%q,"aliases":["CVE-2026-1"],"affected":[{"package":{"name":"a","ecosystem":"npm"}}],"database_specific":{"severity":%q}}`, r.URL.Path[len("/v1/vulns/"):], sev)
 	})
 	got, complete, _, err := c.Vulns(context.Background(), p)
 	if err != nil || !complete || !reflect.DeepEqual(got, []model.Vuln{{ID: "CVE-2026-1", Severity: "HIGH"}}) {
@@ -135,7 +135,7 @@ func TestUnreadableSeverityIsReported(t *testing.T) {
 				http.Error(w, "no", status)
 				return
 			}
-			fmt.Fprint(w, `{"id":"DEBIAN-CVE-2026-1000","upstream":["CVE-2026-1000"],"affected":[{}]}`)
+			fmt.Fprint(w, `{"id":"DEBIAN-CVE-2026-1000","upstream":["CVE-2026-1000"],"affected":[{"package":{"name":"p","ecosystem":"Debian:13"}}]}`)
 		})
 		in := map[string]match{"DEBIAN-CVE-2026-1000": {Modified: "1", Packages: []int{0}}}
 		for range 2 {
@@ -153,7 +153,7 @@ func TestUnreadableSeverityIsReported(t *testing.T) {
 // An answer that is not the record that was asked for says nothing about the
 // vulnerability, so it must not make it look mild or withdrawn, or be saved.
 func TestWrongRecordIsNotUsed(t *testing.T) {
-	const good = `{"id":"DEBIAN-CVE-2026-1000","affected":[{}],"database_specific":{"severity":"HIGH"}}`
+	const good = `{"id":"DEBIAN-CVE-2026-1000","affected":[{"package":{"name":"p","ecosystem":"Debian:13"}}],"database_specific":{"severity":"HIGH"}}`
 	for _, bad := range []string{`{}`, `{"id":"DEBIAN-CVE-2026-1000"}`, `{"id":"DEBIAN-CVE-2026-9","withdrawn":"2026-01-02T00:00:00Z"}`} {
 		body := bad
 		c := server(t, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, body) })
@@ -169,6 +169,59 @@ func TestWrongRecordIsNotUsed(t *testing.T) {
 		if got, err := ask(); err != nil || len(got) != 1 || got[0].Severity != "HIGH" {
 			t.Errorf("after %s: %v %+v", bad, err, got)
 		}
+	}
+}
+
+// OSV can match a package that the record it gives does not name. That is not the
+// same as a vulnerability with no fix.
+func TestRecordHasToNameThePackage(t *testing.T) {
+	record := func(ecosystem, name string) string {
+		return fmt.Sprintf(`{"id":"GHSA-1","affected":[{"package":{"name":%q,"ecosystem":%q},"ranges":[{"events":[{"introduced":"0"},{"fixed":"9"}]}]}]}`, name, ecosystem)
+	}
+	for _, c := range []struct {
+		name, ecosystem, pkg string
+		first, second        string
+		ok                   bool
+	}{
+		{"same", "npm", "a", record("npm", "a"), "", true},
+		{"other name", "npm", "a", record("npm", "b"), record("npm", "b"), false},
+		{"other ecosystem", "npm", "a", record("PyPI", "a"), record("PyPI", "a"), false},
+		{"right the second time", "npm", "a", record("npm", "b"), record("npm", "a"), true},
+		{"another spelling", "PyPI", "Ruamel_yaml", record("PyPI", "ruamel.yaml"), "", true},
+	} {
+		calls := 0
+		s := server(t, func(w http.ResponseWriter, _ *http.Request) {
+			if calls++; calls == 1 {
+				fmt.Fprint(w, c.first)
+			} else {
+				fmt.Fprint(w, c.second)
+			}
+		})
+		got, _, err := s.details(context.Background(), map[string]match{"GHSA-1": {Modified: "1", Packages: []int{0}}}, []model.Package{{Ecosystem: c.ecosystem, Name: c.pkg, Version: "1"}})
+		if (err == nil) != c.ok || len(got) != 1 || got[0].Fixable != c.ok {
+			t.Errorf("%s: %v %+v", c.name, err, got)
+		}
+	}
+}
+
+func TestFixInOnePackageOnly(t *testing.T) {
+	recs := map[string]string{
+		// One record for two packages, and another record of the same CVE for one of them.
+		"GHSA-1": `{"aliases":["CVE-2026-1"],"database_specific":{"severity":"HIGH"},"affected":[{"package":{"name":"a","ecosystem":"npm"},"ranges":[{"events":[{"introduced":"0"},{"fixed":"2"}]}]},{"package":{"name":"b","ecosystem":"npm"}}]}`,
+		"GHSA-2": `{"aliases":["CVE-2026-1"],"database_specific":{"severity":"CRITICAL"},"affected":[{"package":{"name":"b","ecosystem":"npm"}}]}`,
+		// The paid updates are for the same package as the free ones.
+		"UBUNTU-CVE-2026-2000": `{"severity":[{"type":"Ubuntu","score":"high"}],"affected":[{"package":{"name":"p","ecosystem":"Ubuntu:22.04:LTS"},"ranges":[{"events":[{"introduced":"0"},{"fixed":"2"}]}]},{"package":{"name":"p","ecosystem":"Ubuntu:Pro:22.04:LTS"},"ranges":[{"events":[{"introduced":"0"},{"fixed":"3"}]}]}]}`,
+	}
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Path[len("/v1/vulns/"):]
+		fmt.Fprint(w, named(id, recs[id]))
+	})
+	in := map[string]match{"GHSA-1": {Packages: []int{0, 1}}, "GHSA-2": {Packages: []int{1}}, "UBUNTU-CVE-2026-2000": {Packages: []int{2, 3}}}
+	got, _, err := c.details(context.Background(), in, []model.Package{{Ecosystem: "npm", Name: "a", Version: "1"}, {Ecosystem: "npm", Name: "b", Version: "1"},
+		{Ecosystem: "Ubuntu:22.04:LTS", Name: "p", Version: "1"}, {Ecosystem: "Ubuntu:Pro:22.04:LTS", Name: "p", Version: "1"}})
+	want := []model.Vuln{{ID: "CVE-2026-1", Severity: "HIGH", Fixable: true}, {ID: "CVE-2026-1", Severity: "CRITICAL"}, {ID: "CVE-2026-2000", Severity: "HIGH", Fixable: true}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("%v\n got %+v\nwant %+v", err, got, want)
 	}
 }
 
@@ -214,7 +267,7 @@ func TestAgeOfSeverityIsReported(t *testing.T) {
 		case r.URL.Path == "/v1/querybatch":
 			fmt.Fprint(w, `{"results":[{"vulns":[{"id":"GHSA-1","modified":"1"}]}]}`)
 		case r.URL.Path == "/v1/vulns/GHSA-1":
-			fmt.Fprint(w, `{"id":"GHSA-1","aliases":["CVE-2026-1"],"affected":[{}]}`)
+			fmt.Fprint(w, `{"id":"GHSA-1","aliases":["CVE-2026-1"],"affected":[{"package":{"name":"p","ecosystem":"npm"}}]}`)
 		case down.Load():
 			http.Error(w, "no", http.StatusServiceUnavailable)
 		default:

@@ -90,18 +90,21 @@ func TestSoftwareOfASystemPackageCountsOnce(t *testing.T) {
 
 func TestUncheckableImagesHaveAProblem(t *testing.T) {
 	for name, purls := range map[string][]string{
-		"empty list":            nil,
-		"busybox":               {"pkg:generic/busybox@1.37.0"},
-		"mixed binaries":        {"pkg:golang/stdlib@1.27.1", "pkg:generic/busybox@1.37.0"},
-		"python only":           {"pkg:pypi/pip@26.0"},
-		"debian testing":        {"pkg:deb/debian/acl@2.4.0-1?distro=debian-forky%2Fsid"},
-		"no version":            {"pkg:deb/debian/acl@2.4.0-1"},
-		"no package version":    {"pkg:apk/alpine/busybox?distro=alpine-3.25.1", "pkg:pypi/example@1.0"},
-		"one version missing":   {"pkg:apk/alpine/busybox@1.37.0-r1?distro=alpine-3.25.1", "pkg:apk/alpine/musl?distro=alpine-3.25.1"},
-		"only a kernel package": {"pkg:deb/debian/linux-libc-dev@6.12.1-1?distro=debian-13", "pkg:pypi/example@1.0"},
-		"red hat":               {"pkg:rpm/redhat/audit@3.1.5-9.el9?os_name=redhatlinux&os_version=9"},
-		"oracle":                {"pkg:rpm/oraclelinux/attr@2.6.0-2.el10?os_name=oraclelinux&os_version=10"},
-		"fedora":                {"pkg:rpm/fedora/attr@2.6.0-2.fc45?distro=fedora-45"},
+		"empty list":                nil,
+		"busybox":                   {"pkg:generic/busybox@1.37.0"},
+		"mixed binaries":            {"pkg:golang/stdlib@1.27.1", "pkg:generic/busybox@1.37.0"},
+		"python only":               {"pkg:pypi/pip@26.0"},
+		"debian testing":            {"pkg:deb/debian/acl@2.4.0-1?distro=debian-forky%2Fsid"},
+		"no version":                {"pkg:deb/debian/acl@2.4.0-1"},
+		"two distributions":         {"pkg:apk/alpine/busybox@1.0?distro=alpine-3.25.1", "pkg:deb/debian/openssl@3?os_name=debian&os_version=13"},
+		"two distributions, turned": {"pkg:deb/debian/openssl@3?os_name=debian&os_version=13", "pkg:apk/alpine/busybox@1.0?distro=alpine-3.25.1"},
+		"two releases":              {"pkg:deb/debian/openssl@3?distro=debian-13", "pkg:deb/debian/acl@2?distro=debian-12"},
+		"no package version":        {"pkg:apk/alpine/busybox?distro=alpine-3.25.1", "pkg:pypi/example@1.0"},
+		"one version missing":       {"pkg:apk/alpine/busybox@1.37.0-r1?distro=alpine-3.25.1", "pkg:apk/alpine/musl?distro=alpine-3.25.1"},
+		"only a kernel package":     {"pkg:deb/debian/linux-libc-dev@6.12.1-1?distro=debian-13", "pkg:pypi/example@1.0"},
+		"red hat":                   {"pkg:rpm/redhat/audit@3.1.5-9.el9?os_name=redhatlinux&os_version=9"},
+		"oracle":                    {"pkg:rpm/oraclelinux/attr@2.6.0-2.el10?os_name=oraclelinux&os_version=10"},
+		"fedora":                    {"pkg:rpm/fedora/attr@2.6.0-2.fc45?distro=fedora-45"},
 	} {
 		if c := parse(t, purls...); c.Problem == "" || strings.Contains(c.Problem, "  ") {
 			t.Errorf("%s: problem %q", name, c.Problem)

@@ -51,6 +51,26 @@ func TestSlowFetchFinishesForTheNextRequest(t *testing.T) {
 	}
 }
 
+func TestNothingStartsAfterCancellation(t *testing.T) {
+	c := New(t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	fetch := func(context.Context) ([]byte, error) { calls++; return []byte("x"), nil }
+	if _, _, err := c.Get(ctx, "old", 0, fetch); err != nil || calls != 1 {
+		t.Fatal(err, calls)
+	}
+	cancel()
+	if _, _, err := c.Get(ctx, "new", 0, fetch); !errors.Is(err, context.Canceled) {
+		t.Error(err)
+	}
+	if b, i, err := c.Get(ctx, "old", 0, fetch); err != nil || !i.Stale || string(b) != "x" {
+		t.Errorf("%q %+v %v", b, i, err)
+	}
+	if calls != 1 {
+		t.Errorf("fetched %d times", calls)
+	}
+}
+
 func TestCleanupOnlyRemovesOurOldFiles(t *testing.T) {
 	dir := t.TempDir()
 	hash := strings.Repeat("ab", 32)
