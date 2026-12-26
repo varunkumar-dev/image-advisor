@@ -197,6 +197,15 @@ func TestTiePrefersGlibcThenSize(t *testing.T) {
 	if want := "glibc wins, then the smaller download. That put python:a ahead of python:b, python:musl."; !strings.HasSuffix(res.Tiebreaker, want) {
 		t.Errorf("tiebreaker %q", res.Tiebreaker)
 	}
+	// The sizes shown are rounded, but the exact ones decide.
+	res = run(t, snap(small("a", size(40, "glibc")), small("b", size(39.91, "glibc"))), model.Request{})
+	if res.Pick.Image != "python:b" || res.Pick.SizeMB != 40 || res.RunnersUp[0].SizeMB != 40 || strings.Contains(res.Why, "alphabet") {
+		t.Errorf("%s %v %q", res.Pick.Image, res.Pick.SizeMB, res.Why)
+	}
+	res = run(t, snap(small("a", size(40, "glibc")), small("b", size(40, "glibc"))), model.Request{})
+	if res.Pick.Image != "python:a" || !strings.Contains(res.Why, "then the smaller download, then the first name in the alphabet. ") {
+		t.Errorf("%s %q", res.Pick.Image, res.Why)
+	}
 	// A clear winner needs no explanation.
 	res = run(t, snap(small("big", size(900, "glibc")), small("little", size(17, "musl"))), model.Request{})
 	if res.Pick.Image != "python:little" || res.Tiebreaker != "" {
@@ -465,7 +474,7 @@ func TestJavaVersionsUseTheReleaseLine(t *testing.T) {
 	for _, c := range []struct{ family, version, want string }{
 		{"java", "1.8", "8"}, {"openjdk", "1.8.0", "8"}, {"java", "1.80", "1.80"}, {"java", "17", "17"}, {"golang", "1.8", "1.8"},
 		// An update stays an exact version, which the names have to confirm.
-		{"java", "1.8.0_392", "8.0.392"}, {"java", "1.8.0.392", "8.0.392"}, {"java", "8u392", "8.0.392"}, {"openjdk", "1.8.0_392-b08", "8.0.392"},
+		{"java", "1.8.0_392", "8.0.392"}, {"java", "1.8.0.392", "8.0.392"}, {"java", "8u392", "8.0.392"},
 	} {
 		if n, err := Normalize(model.Request{Family: c.family, Version: c.version}); err != nil || n.Version != c.want {
 			t.Errorf("%s %s: got %q, %v", c.family, c.version, n.Version, err)
@@ -484,7 +493,25 @@ func TestJavaUpdateIsNeverWidened(t *testing.T) {
 	if res.Pick != nil || !strings.Contains(res.Message, "do not confirm that they hold 8.0.392. Ask for version 8 ") {
 		t.Errorf("%+v", res)
 	}
-	for _, v := range []string{"1.8.bad", "1.8.0_", "8u", "1.8.0_392x"} {
+	// Docker's names can confirm it, and then that exact tag is used.
+	lib := "Tags: 8u514-b01-jdk-resolute, 8-jdk-resolute, 8-resolute\nSharedTags: 8u514-b01-jdk, 8-jdk, 8\nArchitectures: amd64\n"
+	imgs, cycles, def := official.Select("eclipse-temurin", official.Parse(lib), []model.Cycle{{Name: "8", EOL: "2030-11-30"}}, "2026-12-24")
+	s.Families["eclipse-temurin"] = model.Family{Repo: "eclipse-temurin", Cycles: cycles, DefaultVariant: def}
+	for v, want := range map[string]string{"8": "8", "8u514": "8u514-b01-jdk", "1.8.0_514": "8u514-b01-jdk", "8u513": "", "8u51": ""} {
+		r, err := Normalize(model.Request{Family: "java", Version: v})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Images = ExactTags(imgs, r)
+		got := ""
+		for _, i := range Candidates(s, r, asOf) {
+			got += i.Tag
+		}
+		if got != want {
+			t.Errorf("%s: got %q, want %q", v, got, want)
+		}
+	}
+	for _, v := range []string{"1.8.bad", "1.8.0_", "8u", "1.8.0_392x", "1.8.0_392-b08", "8u392-b08"} {
 		if r, err := Normalize(model.Request{Family: "java", Version: v}); err == nil {
 			t.Errorf("%s was read as %s", v, r.Version)
 		}

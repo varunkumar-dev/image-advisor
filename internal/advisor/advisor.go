@@ -282,6 +282,12 @@ func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Req
 		}
 		untried[n] = engine.Alternatives(*s, img, r, asOf)
 	}
+	if !found {
+		// These were left out above, so their other builds were not tried either.
+		for _, img := range skipped {
+			untried = append(untried, engine.Alternatives(*s, img, r, asOf))
+		}
+	}
 	looked := len(todo)
 	for first := true; ctx.Err() == nil && (first || !found); first = false {
 		var others []model.Image

@@ -138,7 +138,7 @@ Some common names work as shortcuts for `--family`:
 | `mongodb` | `mongo` |
 | `mosquitto` | `eclipse-mosquitto` |
 
-`jre` only sets the family. For the smaller image that just runs Java, add `--variant jre`. Give the version separately: `--family java --version 8`, not `java8`. For Java 8, `1.8` works too. An update, such as `1.8.0_392` or `8u392`, is treated as an exact version.
+`jre` only sets the family. For the smaller image that just runs Java, add `--variant jre`. Give the version separately: `--family java --version 8`, not `java8`. For Java 8, `1.8` works too. An update, such as `1.8.0_392` or `8u392`, is treated as an exact version. Leave out the build number, such as `-b08`, because it isn't checked.
 
 The exit code tells a script what happened: `0` for a recommendation, `2` when no image fits the request, `3` when none was recommended but one that couldn't be checked might fit, and `1` for any other problem, such as a wrong option or an unreachable source.
 
