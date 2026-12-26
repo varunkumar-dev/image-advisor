@@ -4,7 +4,7 @@ Bug reports, ideas and pull requests are welcome. For anything larger than a sma
 
 ## Report a wrong answer
 
-Include the command or the options you used, the full answer from `--json`, and what you expected. The data changes daily, so the answer may not be the same a day later.
+Include the command or the options you used, the full answer from `--json`, and what you expected. The answer repeats your `use_case`, so take out anything private first. The data changes daily, so the answer may not be the same a day later.
 
 ## Change the code
 
@@ -18,7 +18,7 @@ go vet ./...
 go test ./...
 ```
 
-The tests use stand-ins for the public sources, so they don't need those to be online. GitHub runs both commands on every pull request, with Go's race detector on.
+The tests use stand-ins for the public sources, so they don't need those to be online. GitHub runs both commands on every pull request, with Go's race detector on. If the pull request changes a dependency or how the downloads are made, GitHub also builds and checks the downloads.
 
 | Folder | What it does |
 | --- | --- |

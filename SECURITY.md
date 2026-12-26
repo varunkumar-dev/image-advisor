@@ -4,6 +4,8 @@
 
 Please don't open a public issue for a security problem. [Report it privately on GitHub](https://github.com/varunkumar-dev/image-advisor/security/advisories/new) instead. Say which version you use, what happens and how to repeat it.
 
+If that link doesn't work, open a normal issue that only asks for a private way to reach us, without any details.
+
 This is a small project, so there is no promised response time.
 
 Fixes go into the newest release. Older ones are not updated.

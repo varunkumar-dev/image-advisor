@@ -96,9 +96,13 @@ func TestCLIErrors(t *testing.T) {
 // client. It runs the real program over stdio, as an AI app would.
 func TestMCPServerOverStdio(t *testing.T) {
 	seed(t)
-	bin := filepath.Join(t.TempDir(), "image-advisor")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
-		t.Fatalf("%v %s", err, out)
+	// .github/check-downloads.sh sets this to the program from a download.
+	bin := os.Getenv("IMAGE_ADVISOR_PROGRAM")
+	if bin == "" {
+		bin = filepath.Join(t.TempDir(), "image-advisor")
+		if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
 	}
 	ctx := context.Background()
 	cmd := exec.Command(bin, "mcp")

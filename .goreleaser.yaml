@@ -1,5 +1,7 @@
 version: 2
 
+project_name: image-advisor
+
 # The downloads contain code from other projects, whose licences go with them.
 before:
   hooks:

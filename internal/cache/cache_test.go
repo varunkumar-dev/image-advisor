@@ -120,3 +120,55 @@ func TestCleanupOnlyRemovesOurOldFiles(t *testing.T) {
 		}
 	}
 }
+
+// The age has to survive a copy, such as a build server restoring its cache.
+func TestCopiedDataKeepsItsAge(t *testing.T) {
+	down := func(context.Context) ([]byte, error) { return nil, errors.New("down") }
+	const day = 24 * time.Hour
+	for _, c := range []struct {
+		name          string
+		fetched, file time.Duration // ago
+		want          time.Duration // 0 when the data cannot be used
+	}{
+		{"copied with a new time", 9 * day, 0, 9 * day},
+		{"copied with its own time", 9 * day, 9 * day, 9 * day},
+		{"copied with an older time", 9 * day, 20 * day, 20 * day},
+		{"from the future", -2 * day, 0, 0},
+	} {
+		dir := t.TempDir()
+		cached := New(dir)
+		if _, _, err := cached.Get(context.Background(), "k", Forever, func(context.Context) ([]byte, error) { return []byte("two\nlines"), nil }); err != nil {
+			t.Fatal(err)
+		}
+		files, _ := filepath.Glob(filepath.Join(dir, "*", "*", "*"))
+		if len(files) != 1 {
+			t.Fatal(files)
+		}
+		now := time.Now()
+		if err := write(files[0], now.Add(-c.fetched), []byte("two\nlines")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(files[0], now, now.Add(-c.file)); err != nil {
+			t.Fatal(err)
+		}
+		b, i, err := New(dir).Get(context.Background(), "k", time.Hour, down)
+		if c.want == 0 {
+			if err == nil {
+				t.Errorf("%s: used %q %+v", c.name, b, i)
+			}
+			continue
+		}
+		if err != nil || string(b) != "two\nlines" || !i.Stale || time.Since(i.At).Round(time.Minute) != c.want {
+			t.Errorf("%s: %q %+v %v", c.name, b, i, err)
+		}
+	}
+	// A file that does not start with a time is not one of ours.
+	dir := t.TempDir()
+	path := filepath.Join(dir, "x")
+	if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := read(path); ok {
+		t.Error("data without a time was used")
+	}
+}
