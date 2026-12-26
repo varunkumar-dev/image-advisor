@@ -154,3 +154,19 @@ func TestMCPServerOverStdio(t *testing.T) {
 		t.Fatalf("a missing family should list the supported ones: %+v", bad)
 	}
 }
+
+func TestExitCodes(t *testing.T) {
+	seed(t)
+	for want, extra := range map[error][]string{
+		nil:         {},
+		nothingFits: {"--version", "3.8"},
+		notChecked:  {"--os", "fedora"}, // 3.13 cannot be checked, so it might be
+	} {
+		for _, format := range []string{"--json=true", "--json=false"} {
+			out, err := cli(t, append([]string{"recommend", "--family", "python", "--offline", format}, extra...)...)
+			if err != want || out == "" {
+				t.Errorf("%v: got %v, %q", extra, err, out)
+			}
+		}
+	}
+}

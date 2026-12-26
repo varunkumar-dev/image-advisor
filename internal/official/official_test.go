@@ -114,3 +114,19 @@ func TestSelectSkipsUnreleasedLines(t *testing.T) {
 	imgs, _, _ = Select("ubuntu", []Build{b("27.04")}, c, today)
 	check(t, tags(imgs), []string{"27.04|27.04|"})
 }
+
+func TestSelectNamesPatchAndAlternatives(t *testing.T) {
+	imgs, _, _ := Select("swift", []Build{
+		b("6.4.4", "6.4", "6.4.4-resolute", "6.4-resolute", "latest"),
+		b("6.4.4-noble", "6.4-noble"), b("6.4.4-amazonlinux2", "6.4-amazonlinux2"), b("6.4.4-bookworm", "6.4-bookworm"),
+	}, []model.Cycle{{Name: "6.4"}}, today)
+	check(t, tags(imgs), []string{"6.4|6.4|"})
+	check(t, imgs[0].Patch, "6.4.4")
+	check(t, tags(imgs[0].Alternatives), []string{"6.4-noble|6.4|", "6.4-bookworm|6.4|"})
+	check(t, []string{Distribution("6.4-noble"), Distribution("8-alpine3.25"), Distribution("6.4-bookworm-slim"), Distribution("9-ubi9"), Distribution("6.4")},
+		[]string{"ubuntu", "alpine", "debian", "", ""})
+	for want, tags := range map[string][]string{"25.0.1": {"25.0.1_8-jdk", "25-jdk", "25"}, "": {"25", "25-jdk"}} {
+		imgs, _, _ = Select("temurin", []Build{b(tags...)}, []model.Cycle{{Name: "25"}}, today)
+		check(t, imgs[0].Patch, want)
+	}
+}

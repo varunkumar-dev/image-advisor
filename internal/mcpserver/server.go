@@ -18,7 +18,7 @@ const instructions = `Call recommend_image before writing or changing a FROM lin
 type Input struct {
 	UseCase       string   `json:"use_case" jsonschema:"what the image is for, in plain words; repeated back in the answer and never sent anywhere"`
 	Family        string   `json:"family,omitempty" jsonschema:"Docker Official Image name, such as python, postgres or nginx; for Java use eclipse-temurin; if unsure leave it out and the answer lists all names"`
-	Version       string   `json:"version,omitempty" jsonschema:"runtime version such as 3.13; leave it out for the newest supported version"`
+	Version       string   `json:"version,omitempty" jsonschema:"runtime version such as 3.13; leave it out for the newest supported version; an exact one such as 3.13.2 allows only that, and Docker keeps few of them up to date"`
 	Variant       string   `json:"variant,omitempty" jsonschema:"kind of build, such as jre for running Java, fpm for PHP-FPM or management for RabbitMQ; leave it out for the default; slim and alpine are not variants, because every variant already includes them; the answer lists the others in other_variants"`
 	Arch          []string `json:"arch,omitempty" jsonschema:"processor types the image must support, such as amd64 or arm64; default amd64"`
 	Libc          string   `json:"libc,omitempty" jsonschema:"glibc, musl or any (default); choose glibc if the project installs prebuilt binaries that have no musl version, as with some Python wheels (PyTorch and TensorFlow, for example) and Node native modules"`

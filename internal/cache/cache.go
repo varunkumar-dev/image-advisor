@@ -7,9 +7,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -18,6 +19,9 @@ import (
 const (
 	// Forever is for data that cannot change, such as the contents of a digest.
 	Forever = 1 << 62 * time.Nanosecond
+
+	// The folder can be shared, so everything goes in one of our own inside it.
+	ours = "image-advisor-v1"
 
 	keep         = 30 * 24 * time.Hour
 	fetchTimeout = 5 * time.Minute
@@ -38,19 +42,45 @@ type Cache struct {
 	group singleflight.Group
 }
 
-// New opens a cache folder and removes data that is over 30 days old.
+// New opens the cache inside a folder and removes its data that is over 30 days
+// old. Nothing else in the folder is touched.
 func New(dir string) *Cache {
-	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		if i, err := d.Info(); err == nil && time.Since(i.ModTime()) > keep {
-			_ = os.Remove(p)
-		}
-		return nil
-	})
-	return &Cache{dir: dir}
+	c := &Cache{dir: filepath.Join(dir, ours)}
+	c.clean()
+	return c
 }
+
+var (
+	groupName = regexp.MustCompile(`^[0-9a-f]{2}$`)
+	entryName = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+// clean removes old files that write made. It goes by their exact names and
+// follows no links, so a file that somebody else put here stays.
+func (c *Cache) clean() {
+	if i, err := os.Lstat(c.dir); err != nil || !i.IsDir() {
+		return
+	}
+	groups, _ := os.ReadDir(c.dir)
+	for _, g := range groups {
+		if !g.IsDir() || !groupName.MatchString(g.Name()) {
+			continue
+		}
+		files, _ := os.ReadDir(filepath.Join(c.dir, g.Name()))
+		for _, f := range files {
+			saved := entryName.MatchString(f.Name()) && strings.HasPrefix(f.Name(), g.Name())
+			if !f.Type().IsRegular() || !saved && !strings.HasPrefix(f.Name(), tempPrefix) {
+				continue
+			}
+			if i, err := f.Info(); err == nil && time.Since(i.ModTime()) > keep {
+				_ = os.Remove(filepath.Join(c.dir, g.Name(), f.Name()))
+			}
+		}
+	}
+}
+
+// tempPrefix starts the name of a file that is still being written.
+const tempPrefix = ".tmp-"
 
 type offlineKey struct{}
 
@@ -113,7 +143,7 @@ func write(path string, b []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	t, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	t, err := os.CreateTemp(filepath.Dir(path), tempPrefix+"*")
 	if err != nil {
 		return err
 	}

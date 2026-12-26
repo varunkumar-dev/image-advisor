@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/varunkumar-dev/image-advisor/internal/live"
 	"github.com/varunkumar-dev/image-advisor/internal/mcpserver"
 	"github.com/varunkumar-dev/image-advisor/internal/model"
+	"github.com/varunkumar-dev/image-advisor/internal/polite"
 )
 
 // version is set when a release is built. Other builds use what Go recorded
@@ -46,6 +48,9 @@ Usage:
   image-advisor mcp                                    run as an MCP server
   image-advisor version
 
+recommend exits with 0 when it recommends an image, 2 when no image fits the
+request, 3 when one might but could not be checked, and 1 for any other problem.
+
 Run a command with -h to see its options.
 `
 
@@ -56,9 +61,34 @@ func main() {
 		if errors.Is(err, flag.ErrHelp) {
 			return
 		}
+		var none noPick
+		if errors.As(err, &none) {
+			os.Exit(int(none))
+		}
 		fmt.Fprintln(os.Stderr, "image-advisor:", err)
 		os.Exit(1)
 	}
+}
+
+// noPick is the exit code for an answer without a recommendation. The answer has
+// already been printed and says why.
+type noPick int
+
+const (
+	nothingFits noPick = 2
+	notChecked  noPick = 3 // one that could not be checked might fit
+)
+
+func (n noPick) Error() string { return "no image was recommended" }
+
+func outcome(r model.Result) error {
+	if r.Pick != nil {
+		return nil
+	}
+	if slices.ContainsFunc(r.Rejected, func(x model.Rejected) bool { return x.Filter == "cannot-check" }) {
+		return notChecked
+	}
+	return nothingFits
 }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
@@ -97,7 +127,8 @@ func newAdvisor(timeout time.Duration) *advisor.Advisor {
 		}
 		dir = filepath.Join(base, "image-advisor")
 	}
-	return &advisor.Advisor{Source: live.New(&http.Client{Timeout: 30 * time.Second}, cache.New(dir)), Now: time.Now, Timeout: timeout}
+	web := &http.Client{Timeout: 30 * time.Second, Transport: &polite.Transport{Base: http.DefaultTransport, Pause: 300 * time.Millisecond}}
+	return &advisor.Advisor{Source: live.New(web, cache.New(dir)), Now: time.Now, Timeout: timeout}
 }
 
 func parse(f *flag.FlagSet, args []string) error {
@@ -115,7 +146,7 @@ func recommend(ctx context.Context, args []string, out io.Writer) error {
 	f := flag.NewFlagSet("recommend", flag.ContinueOnError)
 	f.StringVar(&r.UseCase, "use-case", "", "what the image is for")
 	f.StringVar(&r.Family, "family", "", "Docker Official Image name, such as python or postgres")
-	f.StringVar(&r.Version, "version", "", "runtime version, such as 3.13 (default newest supported)")
+	f.StringVar(&r.Version, "version", "", "runtime version, such as 3.13; 3.13.2 allows only that exact one (default newest supported)")
 	f.StringVar(&r.Variant, "variant", "", "kind of build, such as jre or fpm; slim and alpine builds are always included (default the plain image)")
 	arch := f.String("arch", "amd64", "processor types, separated by commas")
 	f.StringVar(&r.Libc, "libc", "any", "glibc, musl or any")
@@ -138,10 +169,13 @@ func recommend(ctx context.Context, args []string, out io.Writer) error {
 	if *asJSON {
 		e := json.NewEncoder(out)
 		e.SetIndent("", "  ")
-		return e.Encode(res)
+		if err := e.Encode(res); err != nil {
+			return err
+		}
+		return outcome(res)
 	}
 	printText(out, res)
-	return nil
+	return outcome(res)
 }
 
 func printText(w io.Writer, r model.Result) {

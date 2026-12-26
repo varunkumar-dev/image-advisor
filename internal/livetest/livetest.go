@@ -113,9 +113,11 @@ func New(t testing.TB) *World {
 		fmt.Fprint(rw, "This image is officially deprecated. Use [`python`](https://hub.docker.com/_/python/).")
 	})
 	handle("support", "/support", func(rw http.ResponseWriter, _ *http.Request) { fmt.Fprint(rw, support) })
-	handle("kev", "/kev", func(rw http.ResponseWriter, _ *http.Request) {
+	kev := func(rw http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(rw, `{"vulnerabilities":[{"cveID":"CVE-2020-1"}]}`)
-	})
+	}
+	handle("kev", "/kev", kev)
+	handle("kev copy", "/kev-copy", kev)
 	handle("go", "/go", func(rw http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(rw, `[{"path":"github.com/Masterminds/goutils"},{"path":"golang.org/x/net"}]`)
 	})
@@ -202,7 +204,7 @@ func (w *World) push(t testing.TB, tag string, list []byte) {
 func (w *World) Client(dir string) *live.Client {
 	h, c := &http.Client{Timeout: 10 * time.Second}, cache.New(dir)
 	return &live.Client{HTTP: h, Cache: c, OSV: &osv.Client{HTTP: h, Base: w.URL, Cache: c},
-		LibraryURL: w.URL + "/library", NotesURL: w.URL + "/notes/", SupportURL: w.URL + "/support", KEVURL: w.URL + "/kev", GoURL: w.URL + "/go",
+		LibraryURL: w.URL + "/library", NotesURL: w.URL + "/notes/", SupportURL: w.URL + "/support", KEVURLs: []string{w.URL + "/kev", w.URL + "/kev-copy"}, GoURL: w.URL + "/go",
 		Hub: w.Host + "/library", Mirrors: []string{w.Host + "/empty", w.Host + "/library"},
 		Generate: func(context.Context, string) ([]byte, error) {
 			return SBOM("pkg:apk/alpine/busybox@1.38.0-r9?distro=alpine-3.25.1"), nil
