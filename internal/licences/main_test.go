@@ -47,4 +47,23 @@ func TestCollectMissing(t *testing.T) {
 	if _, err := collect([]module{{name: "bare v1", root: t.TempDir()}}); err == nil || !strings.Contains(err.Error(), "bare v1") {
 		t.Fatalf("a module without a licence gave %v", err)
 	}
+	for name, text := range map[string]string{"NOTICE": "who wrote it", "LICENSE": " \n"} {
+		dir := t.TempDir()
+		put(t, filepath.Join(dir, name), text)
+		if _, err := collect([]module{{name: "bare v1", root: dir}}); err == nil {
+			t.Errorf("%s with %q counted as a licence", name, text)
+		}
+	}
+}
+
+func TestSameTargetsAsTheRelease(t *testing.T) {
+	b, err := os.ReadFile("../../.goreleaser.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"goos: [" + strings.Join(systems, ", ") + "]", "goarch: [" + strings.Join(archs, ", ") + "]"} {
+		if !strings.Contains(string(b), want+"\n") {
+			t.Errorf(".goreleaser.yaml does not have %q", want)
+		}
+	}
 }

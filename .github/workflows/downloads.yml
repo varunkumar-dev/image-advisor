@@ -1,0 +1,41 @@
+# Builds the downloads without publishing them, when something changes that they
+# depend on. This way a release does not fail, or go wrong, for the first time
+# after its tag has been pushed.
+name: Downloads
+
+on:
+  pull_request:
+    paths:
+      - .goreleaser.yaml
+      - .github/check-downloads.sh
+      - .github/workflows/downloads.yml
+      - .github/workflows/release.yml
+      - internal/licences/**
+      - go.mod
+      - go.sum
+
+permissions:
+  contents: read
+
+concurrency:
+  group: downloads-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build the downloads
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.7
+          args: release --snapshot --clean
+      - run: .github/check-downloads.sh

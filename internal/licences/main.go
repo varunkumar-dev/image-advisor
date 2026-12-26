@@ -25,7 +25,11 @@ var (
 	archs   = []string{"amd64", "arm64"}
 )
 
-var licenceFile = regexp.MustCompile(`(?i)^(un)?(licen[cs]e|copying|copyright|notice|patents)([-_.].*)?$`)
+// Every module needs one of the first kind. The others go in as well.
+var (
+	licenceFile = regexp.MustCompile(`(?i)^(un)?(licen[cs]e|copying)([-_.].*)?$`)
+	otherFile   = regexp.MustCompile(`(?i)^(copyright|notice|patents)([-_.].*)?$`)
+)
 
 func main() {
 	if len(os.Args) != 2 {
@@ -113,15 +117,17 @@ func collect(modules []module) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if len(files) == 0 {
-			missing = append(missing, m.name)
-		}
+		licensed := false
 		for _, f := range files {
 			b, err := os.ReadFile(f)
 			if err != nil {
 				return nil, err
 			}
 			text := strings.TrimSpace(strings.ReplaceAll(string(b), "\r\n", "\n"))
+			if text == "" {
+				continue
+			}
+			licensed = licensed || licenceFile.MatchString(filepath.Base(f))
 			if names[text] == nil {
 				texts = append(texts, text)
 			}
@@ -130,6 +136,9 @@ func collect(modules []module) ([]byte, error) {
 				return nil, err
 			}
 			names[text] = append(names[text], m.name+" ("+filepath.ToSlash(rel)+")")
+		}
+		if !licensed {
+			missing = append(missing, m.name)
 		}
 	}
 	if len(missing) > 0 {
@@ -159,7 +168,7 @@ func licences(m module) ([]string, error) {
 				return nil, err
 			}
 			for _, e := range entries {
-				if e.Type().IsRegular() && filepath.Ext(e.Name()) != ".go" && licenceFile.MatchString(e.Name()) {
+				if e.Type().IsRegular() && filepath.Ext(e.Name()) != ".go" && (licenceFile.MatchString(e.Name()) || otherFile.MatchString(e.Name())) {
 					out = append(out, filepath.Join(dir, e.Name()))
 				}
 			}

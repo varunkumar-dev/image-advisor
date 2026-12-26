@@ -3,6 +3,7 @@
 package cache
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -25,6 +26,7 @@ const (
 
 	keep         = 30 * 24 * time.Hour
 	fetchTimeout = 5 * time.Minute
+	clockSlack   = 5 * time.Minute // how far a saved time can be ahead of the clock
 )
 
 // ErrOffline means that the data was never downloaded.
@@ -101,7 +103,7 @@ func Offline(ctx context.Context) context.Context { return context.WithValue(ctx
 // started carries on after ctx ends, so that a slow one is ready for the next
 // request.
 func (c *Cache) Get(ctx context.Context, key string, ttl time.Duration, fetch func(context.Context) ([]byte, error)) ([]byte, Info, error) {
-	h := sha256.Sum256([]byte("v1/" + key))
+	h := sha256.Sum256([]byte("v2/" + key))
 	name := hex.EncodeToString(h[:])
 	path := filepath.Join(c.dir, name[:2], name)
 	old, at, found := read(path)
@@ -126,7 +128,7 @@ func (c *Cache) Get(ctx context.Context, key string, ttl time.Duration, fetch fu
 		defer cancel()
 		b, err := fetch(ctx)
 		if err == nil {
-			_ = write(path, b) // the answer is good even if it cannot be saved
+			_ = write(path, time.Now(), b) // the answer is good even if it cannot be saved
 		}
 		return b, err
 	})
@@ -146,17 +148,31 @@ func (c *Cache) Get(ctx context.Context, key string, ttl time.Duration, fetch fu
 	return nil, Info{}, err
 }
 
+// read returns saved data and when it was fetched, which is the first line of the
+// file. Copying a file can make it look new, so the file's own time only counts
+// when it is older. A time in the future says nothing, so that data is not used.
 func read(path string) ([]byte, time.Time, bool) {
 	i, err := os.Stat(path)
 	if err != nil {
 		return nil, time.Time{}, false
 	}
 	b, err := os.ReadFile(path)
-	return b, i.ModTime(), err == nil
+	if err != nil {
+		return nil, time.Time{}, false
+	}
+	line, data, _ := bytes.Cut(b, []byte("\n"))
+	at, err := time.Parse(time.RFC3339Nano, string(line))
+	if err != nil || time.Until(at) > clockSlack {
+		return nil, time.Time{}, false
+	}
+	if i.ModTime().Before(at) {
+		at = i.ModTime()
+	}
+	return data, at, true
 }
 
 // write replaces a file in one step, so readers never see half of it.
-func write(path string, b []byte) error {
+func write(path string, at time.Time, b []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -165,7 +181,7 @@ func write(path string, b []byte) error {
 		return err
 	}
 	defer os.Remove(t.Name())
-	_, err = t.Write(b)
+	_, err = t.Write(append([]byte(at.UTC().Format(time.RFC3339Nano)+"\n"), b...))
 	if err := errors.Join(err, t.Close()); err != nil {
 		return err
 	}

@@ -54,13 +54,19 @@ tar -xzf ~/Downloads/image-advisor_darwin_arm64.tar.gz -C ~/.local/bin image-adv
 
 On Windows, unzip the file and put `image-advisor.exe` in any folder you like.
 
-The Mac and Windows programs aren't signed yet, so your computer may warn you or refuse to run them. On a Mac, this allows it:
+First check that the download is the one we published. This prints its SHA-256, which should be the same as in `checksums.txt` on the release page (on Linux, use `sha256sum`):
+
+```bash
+shasum -a 256 ~/Downloads/image-advisor_darwin_arm64.tar.gz
+```
+
+The Mac and Windows programs aren't signed yet, so your computer may warn you or refuse to run them. If the check above was right, this allows it on a Mac:
 
 ```bash
 xattr -d com.apple.quarantine ~/.local/bin/image-advisor
 ```
 
-To check a download, compare its SHA-256 with the one in `checksums.txt` on the release page. The program is about 85 MB unpacked, because the tool that reads image contents is built in. The licences of the code it contains are in `THIRD_PARTY_LICENSES.txt`, next to it in the download.
+We run the Linux program for `amd64` before each release. The others are built and checked the same way, but not run. The program is about 85 MB unpacked, because the tool that reads image contents is built in. The licences of the code it contains are in `THIRD_PARTY_LICENSES.txt`, next to it in the download.
 
 ### Build it yourself
 
@@ -145,6 +151,8 @@ Some common names work as shortcuts for `--family`:
 
 The exit code tells a script what happened: `0` for a recommendation, `2` when no image fits the request, `3` when none was recommended but one that couldn't be checked might fit, and `1` for any other problem, such as a wrong option or an unreachable source.
 
+**Don't use `0` as permission to deploy.** It only says that there's a recommendation. That can be an image with a vulnerability that's being used in attacks, if nothing better was found, or one chosen from data that's up to 7 days old, or without the images that couldn't be checked. The answer says so each time. In a script, read `known_exploited`, `rejected`, `freshness` and `warnings` from the `--json` answer, and let a person review the change.
+
 The full answer has the pick, two runners-up in case the pick doesn't work for your app, the score for each category, every rejected image with the reason, any warnings, and how old the data is.
 
 ## How it chooses
@@ -201,7 +209,7 @@ Docker publishes a list of contents with about three quarters of the images. For
 
 **Speed.** The first answer for a common image usually takes 5 to 30 seconds, depending on your connection, and repeats take under a second. AI apps that support progress messages can show how many images have been checked. A large image without a published list can take half a minute or more. If one isn't ready after 50 seconds, the AI app gets an answer without it. Reading continues in the background, so ask again a little later. The command line waits up to 5 minutes.
 
-**Saved answers.** They live in your user cache folder, or in the folder set in `IMAGE_ADVISOR_CACHE`, inside a folder named `image-advisor-v1`. Saved answers over 30 days old are deleted. Other files are never touched.
+**Saved answers.** They live in your user cache folder, or in the folder set in `IMAGE_ADVISOR_CACHE`, inside a folder named `image-advisor-v1`. Saved answers over 30 days old are deleted. Other files are never touched. Each one records when it was fetched, so copying the folder doesn't make it look newer. The tool trusts what is in there, so don't share the folder with anyone, or any build job, that you wouldn't trust to choose the image.
 
 **When a source is down.** It tries again twice, unless the source asks for a longer wait than five seconds. If that fails, you get its last saved answer, with a warning that says how old it is. After 7 days the tool refuses to answer unless you use `--offline`. If nothing was saved, it leaves out the images it couldn't check and lists them with the reason, or tells you it can't answer. That includes an image with only some of its vulnerability details missing, because it would look safer than it is. CISA's list has a second source, its copy on GitHub. The copy is also used when the first list is damaged, such as one with fewer entries than it says it has. Without either, there is no recommendation.
 

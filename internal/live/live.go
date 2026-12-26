@@ -248,7 +248,7 @@ type Contents struct {
 // so it is looked up once. The number in the key goes up when sbom.Parse or what
 // is kept changes, so that data saved the old way is not used.
 func (c *Client) Contents(ctx context.Context, repo, digest, arch string) (Contents, error) {
-	p, _, err := saved(ctx, c.Cache, "contents/5/"+repo+"@"+digest+"/"+arch, cache.Forever, func(ctx context.Context) (Contents, error) {
+	p, _, err := saved(ctx, c.Cache, "contents/6/"+repo+"@"+digest+"/"+arch, cache.Forever, func(ctx context.Context) (Contents, error) {
 		var p Contents
 		var err error
 		for _, m := range c.Mirrors {
@@ -298,7 +298,7 @@ func (c *Client) contents(ctx context.Context, repo, digest, arch string) (Conte
 	go func() {
 		defer close(docRead)
 		if record.Hex != "" {
-			doc, docErr = published(idx, record)
+			doc, docErr = published(idx, record, image)
 		}
 	}()
 
@@ -332,8 +332,9 @@ func (c *Client) contents(ctx context.Context, repo, digest, arch string) (Conte
 	return p, err
 }
 
-// published returns the contents list Docker attached to an image, or nil.
-func published(idx v1.ImageIndex, record v1.Hash) ([]byte, error) {
+// published returns the contents list Docker attached to an image, or nil when
+// there is none or it says that it is about other images.
+func published(idx v1.ImageIndex, record, image v1.Hash) ([]byte, error) {
 	im, err := idx.Image(record)
 	if err != nil {
 		return nil, err
@@ -355,9 +356,19 @@ func published(idx v1.ImageIndex, record v1.Hash) ([]byte, error) {
 			return nil, err
 		}
 		defer r.Close()
-		var doc struct{ Predicate json.RawMessage }
+		var doc struct {
+			Subject []struct {
+				Digest map[string]string
+			}
+			Predicate json.RawMessage
+		}
 		if err := json.NewDecoder(io.LimitReader(r, maxSBOM)).Decode(&doc); err != nil {
 			return nil, fmt.Errorf("read contents list: %w", err)
+		}
+		// Some lists name no image. The index still says which one they are for.
+		about := func(s struct{ Digest map[string]string }) bool { return s.Digest[image.Algorithm] == image.Hex }
+		if len(doc.Subject) > 0 && !slices.ContainsFunc(doc.Subject, about) {
+			return nil, nil
 		}
 		return doc.Predicate, nil
 	}
