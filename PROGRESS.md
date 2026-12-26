@@ -9,7 +9,7 @@ What is done, what is not, and how the results compare with Trivy.
 - **Fair comparison across distributions.** Vulnerabilities with no fix don't count, unless they're being used in attacks. Before, Alpine won in all 13 image families we checked that offer it alongside Debian or Ubuntu. Now it wins in 2.
 - **Trials in three AI apps**, on 24 and 25 December 2026. The model called the tool without being asked in every project: 2 of 2 in Claude Code, 1 of 1 in Codex and 2 of 2 in Antigravity. Every image built and ran.
 - **Live lookups** for all Docker Official Images. They replaced the saved scans.
-- **Ready-made downloads.** A version tag builds them for macOS, Linux and Windows, with the licences of the code they contain, and puts them in a draft release.
+- **Ready-made downloads.** The Release workflow, started by hand with a version number, builds them for macOS, Linux and Windows, with the licences of the code they contain, and puts them in a draft release. Publishing the draft makes the version tag.
 - **Six code reviews**, on 25 and 26 December 2026. Every finding that held up is fixed. Most were about missing, old or mismatched data making an image look better than it is.
 
 ## Not done

@@ -264,11 +264,10 @@ GitHub runs them, along with `go vet ./...`, on every pull request.
 
 ## Publish a release
 
-Push a version tag, such as `v0.1.0`. GitHub then runs the tests, builds the downloads and puts them in a [draft release](https://github.com/varunkumar-dev/image-advisor/releases). Nobody else can see the draft until you publish it.
+1. Open the [Release workflow](https://github.com/varunkumar-dev/image-advisor/actions/workflows/release.yml), choose **Run workflow**, and enter the version, such as `v0.1.0`. GitHub tests the newest code on main, builds and checks the downloads, and puts them in a draft.
+2. When the whole run has passed, open the [draft](https://github.com/varunkumar-dev/image-advisor/releases) and publish it. Nobody else can see it before that. Publishing also makes the version tag.
 
-```bash
-git tag v0.1.0 && git push origin v0.1.0
-```
+If a run fails, start it again with the same version. If it left a draft, delete that first.
 
 ## Contribute
 
