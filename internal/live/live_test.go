@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -50,6 +52,25 @@ func TestEmptyListsAreErrors(t *testing.T) {
 		if e1 == nil || e2 == nil || e3 == nil {
 			t.Errorf("%q was accepted: %v %v %v", body, e1, e2, e3)
 		}
+	}
+}
+
+// A list that does not add up may lack the entry that matters.
+func TestDamagedKnownExploitedListIsNotUsed(t *testing.T) {
+	for _, bad := range []string{`{"vulnerabilities":[]}`, `{"vulnerabilities":[{}]}`, `{"count":2,"vulnerabilities":[{"cveID":"CVE-2026-1"}]}`,
+		`{"count":2,"vulnerabilities":[{"cveID":"CVE-2026-1"},{"cveID":"unknown"}]}`} {
+		first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, bad) }))
+		c := livetest.New(t).Client(t.TempDir())
+		c.KEVURLs = []string{first.URL, c.KEVURLs[1]}
+		if got, _, err := c.KEV(context.Background()); err != nil || !slices.Equal(got, []string{"CVE-2020-1"}) {
+			t.Errorf("%s: %v %v", bad, err, got)
+		}
+		c = livetest.New(t).Client(t.TempDir())
+		c.KEVURLs = []string{first.URL}
+		if got, _, err := c.KEV(context.Background()); err == nil {
+			t.Errorf("%s: %v", bad, got)
+		}
+		first.Close()
 	}
 }
 

@@ -12,7 +12,7 @@ import (
 	"github.com/varunkumar-dev/image-advisor/internal/model"
 )
 
-const instructions = `Call recommend_image before writing or changing a FROM line in a Dockerfile, or an image in a compose file or Kubernetes manifest. Do not pick images from memory: tags, support dates and vulnerabilities change daily. Read the project first and pass what it needs. Then use the pinned image from the answer, build the application and run its tests. If they fail because of the image, try the next runner-up.`
+const instructions = `Call recommend_image before writing or changing a FROM line in a Dockerfile, or an image in a compose file or Kubernetes manifest. Do not pick images from memory: tags, support dates and vulnerabilities change daily. Read the project first and pass what it needs. Then use the pinned image from the answer, build the application and run its tests. If they fail because of the image, try the image that next_steps names. Do not switch to another runner-up without checking its known_exploited list.`
 
 // Input is the tool's arguments.
 type Input struct {

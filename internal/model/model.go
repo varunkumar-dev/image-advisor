@@ -101,6 +101,9 @@ type Vuln struct {
 	Fixable  bool   `json:"fixable,omitempty"`
 }
 
+// Severe reports whether it is critical or high.
+func (v Vuln) Severe() bool { return v.Severity == "CRITICAL" || v.Severity == "HIGH" }
+
 // Request is what a caller asks for. Empty fields take the documented defaults.
 type Request struct {
 	UseCase       string   `json:"use_case"`
@@ -149,10 +152,15 @@ type Scored struct {
 	Rebuilt   string  `json:"rebuilt"`
 	Supported string  `json:"supported_until,omitempty"`
 	// OSSupported is the same for the Linux distribution underneath.
-	OSSupported string      `json:"os_supported_until,omitempty"`
-	Score       float64     `json:"score"`
-	Breakdown   Breakdown   `json:"breakdown"`
-	Vulns       VulnSummary `json:"vulnerabilities"`
+	OSSupported string  `json:"os_supported_until,omitempty"`
+	Score       float64 `json:"score"`
+	// ScoreByArch and ScoredArch are left out when there is only one processor
+	// type. The score is the lowest one, and ScoredArch names its processor type
+	// unless several share it.
+	ScoreByArch map[string]float64 `json:"score_by_arch,omitempty"`
+	ScoredArch  string             `json:"scored_arch,omitempty"`
+	Breakdown   Breakdown          `json:"breakdown"`
+	Vulns       VulnSummary        `json:"vulnerabilities"`
 }
 
 // Breakdown shows the points for each category.
@@ -174,27 +182,29 @@ type VulnCount struct {
 
 // Add counts one more.
 func (c *VulnCount) Add(v Vuln) {
-	severe := v.Severity == "CRITICAL" || v.Severity == "HIGH"
 	c.Total++
 	switch {
-	case v.Fixable && severe:
+	case v.Fixable && v.Severe():
 		c.Fixable++
 		c.FixableCritHigh++
 	case v.Fixable:
 		c.Fixable++
-	case severe:
+	case v.Severe():
 		c.UnfixedCritHigh++
 	}
 }
 
 // VulnSummary covers every requested processor type. One that is in several of
-// them counts once.
+// them counts once, as fixable if any of them has a fix. A critical or high one
+// counts as unfixed if it is that bad, without a fix, on any of them.
 type VulnSummary struct {
 	VulnCount
+	// PartlyFixable is how many of the fixable ones have no fix on some of the
+	// processor types they affect.
+	PartlyFixable  int      `json:"fixable_on_some_arch,omitempty"`
 	KnownExploited []string `json:"known_exploited"`
-	// ByArch and ScoredArch are left out when there is only one processor type.
-	ByArch     map[string]VulnCount `json:"by_arch,omitempty"`
-	ScoredArch string               `json:"scored_arch,omitempty"` // the worst one, which the score is based on
+	// ByArch is left out when there is only one processor type.
+	ByArch map[string]VulnCount `json:"by_arch,omitempty"`
 }
 
 // Rejected is an image removed by a filter.

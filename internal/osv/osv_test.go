@@ -25,6 +25,9 @@ func server(t *testing.T, h http.HandlerFunc) *Client {
 	return &Client{HTTP: s.Client(), Base: s.URL, Cache: cache.New(t.TempDir())}
 }
 
+// named puts the ID in a record, as OSV does.
+func named(id, body string) string { return fmt.Sprintf(`{"id":%q,`, id) + body[1:] }
+
 func TestMatchesFollowsPages(t *testing.T) {
 	a, b := model.Package{Ecosystem: "Debian:13", Name: "a", Version: "1"}, model.Package{Ecosystem: "Debian:13", Name: "b", Version: "1"}
 	calls := 0
@@ -68,8 +71,8 @@ func TestVulns(t *testing.T) {
 		"GONE":                 `{"withdrawn":"2026-01-01T00:00:00Z"}`,
 	}
 	c := server(t, func(w http.ResponseWriter, r *http.Request) {
-		if b, ok := recs[r.URL.Path[len("/v1/vulns/"):]]; ok {
-			fmt.Fprint(w, b)
+		if id := r.URL.Path[len("/v1/vulns/"):]; recs[id] != "" {
+			fmt.Fprint(w, named(id, recs[id]))
 			return
 		}
 		http.NotFound(w, r)
@@ -95,7 +98,7 @@ func TestSameCVEFromTwoRecordsCountsOnce(t *testing.T) {
 			return
 		}
 		sev := map[string]string{"/v1/vulns/GHSA-1": "HIGH", "/v1/vulns/GHSA-2": "LOW"}[r.URL.Path]
-		fmt.Fprintf(w, `{"aliases":["CVE-2026-1"],"database_specific":{"severity":%q}}`, sev)
+		fmt.Fprintf(w, `{"id":%q,"aliases":["CVE-2026-1"],"affected":[{}],"database_specific":{"severity":%q}}`, r.URL.Path[len("/v1/vulns/"):], sev)
 	})
 	got, complete, _, err := c.Vulns(context.Background(), p)
 	if err != nil || !complete || !reflect.DeepEqual(got, []model.Vuln{{ID: "CVE-2026-1", Severity: "HIGH"}}) {
@@ -132,7 +135,7 @@ func TestUnreadableSeverityIsReported(t *testing.T) {
 				http.Error(w, "no", status)
 				return
 			}
-			fmt.Fprint(w, `{"upstream":["CVE-2026-1000"]}`)
+			fmt.Fprint(w, `{"id":"DEBIAN-CVE-2026-1000","upstream":["CVE-2026-1000"],"affected":[{}]}`)
 		})
 		in := map[string]match{"DEBIAN-CVE-2026-1000": {Modified: "1", Packages: []int{0}}}
 		for range 2 {
@@ -143,6 +146,28 @@ func TestUnreadableSeverityIsReported(t *testing.T) {
 		// That there is no such record is saved, so it also holds offline.
 		if complete && calls != 1 {
 			t.Errorf("%d: asked %d times", status, calls)
+		}
+	}
+}
+
+// An answer that is not the record that was asked for says nothing about the
+// vulnerability, so it must not make it look mild or withdrawn, or be saved.
+func TestWrongRecordIsNotUsed(t *testing.T) {
+	const good = `{"id":"DEBIAN-CVE-2026-1000","affected":[{}],"database_specific":{"severity":"HIGH"}}`
+	for _, bad := range []string{`{}`, `{"id":"DEBIAN-CVE-2026-1000"}`, `{"id":"DEBIAN-CVE-2026-9","withdrawn":"2026-01-02T00:00:00Z"}`} {
+		body := bad
+		c := server(t, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, body) })
+		in := map[string]match{"DEBIAN-CVE-2026-1000": {Modified: "1", Packages: []int{0}}}
+		ask := func() ([]model.Vuln, error) {
+			got, _, err := c.details(context.Background(), in, []model.Package{{Ecosystem: "Debian:13", Name: "p"}})
+			return got, err
+		}
+		if got, err := ask(); err == nil || len(got) != 1 {
+			t.Errorf("%s: %v %+v", bad, err, got)
+		}
+		body = good
+		if got, err := ask(); err != nil || len(got) != 1 || got[0].Severity != "HIGH" {
+			t.Errorf("after %s: %v %+v", bad, err, got)
 		}
 	}
 }
@@ -165,6 +190,8 @@ func TestFixBelongsToTheInstalledVersion(t *testing.T) {
 		{"Debian order", "Debian:13", "1.0~rc1-1", `{"events":[{"introduced":"0"},{"fixed":"1.0-1"},{"introduced":"1.0-2"}]}`, true},
 		{"Alpine order", "Alpine:v3.25", "1.2.3-r10", `{"events":[{"introduced":"0"},{"fixed":"1.2.3-r9"},{"introduced":"1.2.3-r10"}]}`, false},
 		{"order unknown", "Elsewhere", "2.1.0", back, true},
+		{"newer than every fix", "npm", "2.1.0", `{"events":[{"introduced":"0"},{"fixed":"1.1.0"}]}`, false},
+		{"between two fixes", "npm", "2.1.0", `{"events":[{"introduced":"0"},{"fixed":"1.1.0"}]},{"events":[{"introduced":"3.0.0"},{"fixed":"3.1.0"}]}`, true},
 		{"never fixed", "npm", "1.0.0", `{"events":[{"introduced":"0"}]}`, false},
 	} {
 		var r record
@@ -187,11 +214,11 @@ func TestAgeOfSeverityIsReported(t *testing.T) {
 		case r.URL.Path == "/v1/querybatch":
 			fmt.Fprint(w, `{"results":[{"vulns":[{"id":"GHSA-1","modified":"1"}]}]}`)
 		case r.URL.Path == "/v1/vulns/GHSA-1":
-			fmt.Fprint(w, `{"aliases":["CVE-2026-1"]}`)
+			fmt.Fprint(w, `{"id":"GHSA-1","aliases":["CVE-2026-1"],"affected":[{}]}`)
 		case down.Load():
 			http.Error(w, "no", http.StatusServiceUnavailable)
 		default:
-			fmt.Fprint(w, `{"database_specific":{"severity":"HIGH"}}`)
+			fmt.Fprint(w, `{"id":"CVE-2026-1","database_specific":{"severity":"HIGH"}}`)
 		}
 	})
 	dir := t.TempDir()
@@ -235,14 +262,14 @@ func TestRecordKinds(t *testing.T) {
 	recs := map[string]string{
 		"ALSA-1":               `{"upstream":["CVE-2026-1000","CVE-2026-2000"],"affected":[{"package":{"name":"p","ecosystem":"E"},"ranges":[{"events":[{"fixed":"2"}]}]}]}`,
 		"CVE-2026-1000":        `{"severity":[{"score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}]}`,
-		"ALBA-1":               `{"summary":"bug fix"}`,
+		"ALBA-1":               `{"summary":"bug fix","affected":[{"package":{"name":"p","ecosystem":"E"}}]}`,
 		"UBUNTU-CVE-2026-3000": `{"severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"},{"type":"Ubuntu","score":"medium"}],"affected":[{"package":{"name":"p","ecosystem":"Ubuntu:Pro:E"},"ranges":[{"events":[{"fixed":"2"}]}]}]}`,
 		"DEBIAN-CVE-2026-4000": `{"severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],"affected":[{"package":{"name":"p","ecosystem":"E"},"ecosystem_specific":{"urgency":"unimportant"}}]}`,
 		"DEBIAN-CVE-2026-5000": `{"severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],"affected":[{"package":{"name":"p","ecosystem":"E"},"ecosystem_specific":{"urgency":"not yet assigned"}}]}`,
 	}
 	c := server(t, func(w http.ResponseWriter, r *http.Request) {
-		if b, ok := recs[r.URL.Path[len("/v1/vulns/"):]]; ok {
-			fmt.Fprint(w, b)
+		if id := r.URL.Path[len("/v1/vulns/"):]; recs[id] != "" {
+			fmt.Fprint(w, named(id, recs[id]))
 			return
 		}
 		http.NotFound(w, r)
@@ -271,21 +298,21 @@ func TestUbuntuNotices(t *testing.T) {
 	}
 	recs := map[string]string{
 		// CVE-2026-2000 is only in the other release.
-		"USN-1-1":              `{"id":"USN-1-1","upstream":["CVE-2026-1000","CVE-2026-2000","UBUNTU-CVE-2026-1000"],"affected":[` + affected("22.04:LTS", cve("CVE-2026-1000")+","+cve("CVE-2026-2000")) + "," + affected("26.04:LTS", cve("CVE-2026-1000")) + `]}`,
-		"UBUNTU-CVE-2026-1000": `{"id":"UBUNTU-CVE-2026-1000","severity":[` + critical + `,{"type":"Ubuntu","score":"medium"}],"affected":[` + affected("26.04:LTS", "") + `]}`,
+		"USN-1-1":              `{"upstream":["CVE-2026-1000","CVE-2026-2000","UBUNTU-CVE-2026-1000"],"affected":[` + affected("22.04:LTS", cve("CVE-2026-1000")+","+cve("CVE-2026-2000")) + "," + affected("26.04:LTS", cve("CVE-2026-1000")) + `]}`,
+		"UBUNTU-CVE-2026-1000": `{"severity":[` + critical + `,{"type":"Ubuntu","score":"medium"}],"affected":[` + affected("26.04:LTS", "") + `]}`,
 		// None of its CVEs are in this release.
-		"USN-2-1": `{"id":"USN-2-1","upstream":["CVE-2026-3000"],"affected":[` + affected("22.04:LTS", cve("CVE-2026-3000")) + "," + affected("26.04:LTS", "") + `]}`,
+		"USN-2-1": `{"upstream":["CVE-2026-3000"],"affected":[` + affected("22.04:LTS", cve("CVE-2026-3000")) + "," + affected("26.04:LTS", "") + `]}`,
 		// Without lists per release, every CVE counts.
-		"USN-3-1": `{"id":"USN-3-1","upstream":["CVE-2026-4000"],"affected":[` + affected("26.04:LTS", "") + `]}`,
+		"USN-3-1": `{"upstream":["CVE-2026-4000"],"affected":[` + affected("26.04:LTS", "") + `]}`,
 		// A repair of an earlier update.
-		"USN-1-2": `{"id":"USN-1-2","affected":[` + affected("26.04:LTS", "") + `]}`,
+		"USN-1-2": `{"affected":[` + affected("26.04:LTS", "") + `]}`,
 		// The severity in general, which must not replace Ubuntu's.
-		"CVE-2026-1000": `{"id":"CVE-2026-1000","severity":[` + critical + `]}`,
-		"CVE-2026-4000": `{"id":"CVE-2026-4000"}`,
+		"CVE-2026-1000": `{"severity":[` + critical + `]}`,
+		"CVE-2026-4000": `{"summary":"no severity"}`,
 	}
 	c := server(t, func(w http.ResponseWriter, r *http.Request) {
-		if b, ok := recs[r.URL.Path[len("/v1/vulns/"):]]; ok {
-			fmt.Fprint(w, b)
+		if id := r.URL.Path[len("/v1/vulns/"):]; recs[id] != "" {
+			fmt.Fprint(w, named(id, recs[id]))
 			return
 		}
 		http.NotFound(w, r)

@@ -498,7 +498,7 @@ func TestExploitedOnEitherPlatformIsShown(t *testing.T) {
 	s := snap(i)
 	s.KEV = []string{"CVE-1", "CVE-2"}
 	res := run(t, s, model.Request{Arch: []string{"amd64", "arm64"}})
-	if got := res.Pick.Vulns; !reflect.DeepEqual(got.KnownExploited, []string{"CVE-1", "CVE-2"}) || got.Total != 3 || got.ScoredArch != "arm64" {
+	if got := res.Pick.Vulns; !reflect.DeepEqual(got.KnownExploited, []string{"CVE-1", "CVE-2"}) || got.Total != 3 || res.Pick.ScoredArch != "arm64" {
 		t.Fatalf("%+v", got)
 	}
 }
@@ -516,7 +516,7 @@ func TestEveryPlatformIsCounted(t *testing.T) {
 		if v.VulnCount != (model.VulnCount{Total: 2, Fixable: 1, UnfixedCritHigh: 1}) {
 			t.Errorf("%d: %+v", odd, v)
 		}
-		if a, b := v.ByArch["amd64"].Total, v.ByArch["arm64"].Total; a+b != 3 || (a == 2) != (odd == 0) || v.ScoredArch != "" {
+		if a, b := v.ByArch["amd64"].Total, v.ByArch["arm64"].Total; a+b != 3 || (a == 2) != (odd == 0) || res.Pick.ScoredArch != "" {
 			t.Errorf("%d: %+v", odd, v)
 		}
 		if !strings.Contains(res.Summary, "has 2 known vulnerabilities. 1 can be fixed by an update, including 0 critical or high. 1 critical or high have no fix yet.") {
@@ -524,8 +524,98 @@ func TestEveryPlatformIsCounted(t *testing.T) {
 		}
 	}
 	// With one processor type there is nothing to tell apart.
-	if v := run(t, snap(small("x", nil)), model.Request{}).Pick.Vulns; v.ByArch != nil || v.ScoredArch != "" {
+	if v := run(t, snap(small("x", nil)), model.Request{}).Pick; v.Vulns.ByArch != nil || v.ScoreByArch != nil || v.ScoredArch != "" {
 		t.Errorf("%+v", v)
+	}
+}
+
+// How bad a vulnerability is and whether it has a fix can differ between builds.
+func TestFixInOneBuildDoesNotHideAnother(t *testing.T) {
+	const id = "CVE-1"
+	for _, c := range []struct {
+		name       string
+		amd, arm   model.Vuln
+		want       model.VulnCount
+		partly     int
+		inSummary  string
+		notSummary string
+	}{
+		{"worse where it has no fix", model.Vuln{ID: id, Severity: "CRITICAL"}, model.Vuln{ID: id, Severity: "LOW", Fixable: true},
+			model.VulnCount{Total: 1, Fixable: 1, UnfixedCritHigh: 1}, 1, "including 0 critical or high. For 1 of those, only some processor types have the fix. 1 critical or high have no fix yet.", ""},
+		{"worse where it has a fix", model.Vuln{ID: id, Severity: "CRITICAL", Fixable: true}, model.Vuln{ID: id, Severity: "LOW"},
+			model.VulnCount{Total: 1, Fixable: 1, FixableCritHigh: 1}, 1, "including 1 critical or high. For 1 of those", "have no fix yet"},
+		{"bad in both, fixed in one", model.Vuln{ID: id, Severity: "HIGH", Fixable: true}, model.Vuln{ID: id, Severity: "HIGH"},
+			model.VulnCount{Total: 1, Fixable: 1, UnfixedCritHigh: 1}, 1, "1 critical or high have no fix yet", ""},
+		{"fixed in both", model.Vuln{ID: id, Severity: "HIGH", Fixable: true}, model.Vuln{ID: id, Severity: "LOW", Fixable: true},
+			model.VulnCount{Total: 1, Fixable: 1, FixableCritHigh: 1}, 0, "including 1 critical or high.", "only some"},
+	} {
+		res := run(t, snap(small("x", func(i *model.Image) {
+			i.Platforms[0].Vulns = []model.Vuln{c.amd}
+			i.Platforms = append(i.Platforms, model.Platform{Arch: "arm64", Digest: "sha256:arm64", SizeMB: 40, Created: "2026-12-20", Vulns: []model.Vuln{c.arm}})
+		})), model.Request{Arch: []string{"amd64", "arm64"}})
+		if v := res.Pick.Vulns; v.VulnCount != c.want || v.PartlyFixable != c.partly {
+			t.Errorf("%s: %+v", c.name, v)
+		}
+		if !strings.Contains(res.Summary, c.inSummary) || c.notSummary != "" && strings.Contains(res.Summary, c.notSummary) {
+			t.Errorf("%s: %s", c.name, res.Summary)
+		}
+	}
+}
+
+// An image that is better on every processor type has to win when all are asked for.
+func TestScoreIsThatOfTheWorstBuild(t *testing.T) {
+	bad := []model.Vuln{{ID: "CVE-1", Severity: "CRITICAL", Fixable: true}}
+	build := func(tag string, amdSize, armSize float64, armDate string, arm []model.Vuln) model.Image {
+		return small(tag, func(i *model.Image) {
+			i.Platforms[0].SizeMB, i.Platforms[0].Vulns = amdSize, bad
+			i.Platforms = append(i.Platforms, model.Platform{Arch: "arm64", Digest: "sha256:arm64", SizeMB: armSize, Created: armDate, Vulns: arm})
+		})
+	}
+	s := snap(build("a", 10, 1000, "2026-12-20", nil), build("b", 100, 100, "2026-12-20", bad))
+	res := run(t, s, model.Request{Arch: []string{"amd64", "arm64"}})
+	p := res.Pick
+	if p.Image != "python:a" || p.ScoredArch != "arm64" || p.Score != p.ScoreByArch["arm64"] || p.ScoreByArch["amd64"] <= p.Score {
+		t.Fatalf("%+v", p)
+	}
+	// The points are those of that build, and the size is still the largest.
+	if b := p.Breakdown; b.Security != 60 || b.Size != 0 || p.SizeMB != 1000 {
+		t.Errorf("%+v", p)
+	}
+	for _, a := range []string{"amd64", "arm64"} {
+		if alone := run(t, s, model.Request{Arch: []string{a}}).Pick; alone.Image != "python:a" || alone.Score != p.ScoreByArch[a] {
+			t.Errorf("%s alone: %+v", a, alone)
+		}
+	}
+}
+
+func TestFallbackIsNotUsedInAttacks(t *testing.T) {
+	attacked := func(tag string, size float64) model.Image {
+		return small(tag, func(i *model.Image) {
+			i.Platforms[0].SizeMB, i.Platforms[0].Vulns = size, []model.Vuln{{ID: "CVE-1", Severity: "CRITICAL"}}
+		})
+	}
+	next := func(images ...model.Image) (model.Result, string) {
+		s := snap(images...)
+		s.KEV = []string{"CVE-1"}
+		res := run(t, s, model.Request{})
+		if res.Pick.Image != "python:pick" {
+			t.Fatalf("%+v", res.Pick)
+		}
+		return res, strings.Join(res.NextSteps, " ")
+	}
+	pick, clean := small("pick", nil), small("clean", func(i *model.Image) { i.Platforms[0].SizeMB = 1000; i.Platforms[0].Created = "2026-01-01" })
+	res, steps := next(pick, attacked("bad1", 50), attacked("bad2", 60), attacked("bad3", 70), clean)
+	if !strings.Contains(steps, "try the next one: python:clean@") {
+		t.Errorf("%s", steps)
+	}
+	if w := strings.Join(res.Warnings, " "); strings.Count(w, "is not a safe fallback") != 3 || !strings.Contains(w, "python:bad1 was compared but is not a safe fallback. It contains a known-exploited vulnerability with no fix yet: CVE-1.") {
+		t.Errorf("%s", w)
+	}
+	if _, steps = next(pick, attacked("bad1", 50)); strings.Contains(steps, "python:bad1") || !strings.Contains(steps, "ask the user what to do") {
+		t.Errorf("%s", steps)
+	}
+	if _, steps = next(pick); strings.Contains(steps, "If the build") {
+		t.Errorf("%s", steps)
 	}
 }
 
