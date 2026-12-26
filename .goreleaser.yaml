@@ -1,5 +1,10 @@
 version: 2
 
+# The downloads contain code from other projects, whose licences go with them.
+before:
+  hooks:
+    - go run ./internal/licences THIRD_PARTY_LICENSES.txt
+
 builds:
   - env: [CGO_ENABLED=0]
     goos: [darwin, linux, windows]
@@ -15,6 +20,7 @@ archives:
     format_overrides:
       - goos: windows
         formats: [zip]
+    files: [LICENSE, README.md, THIRD_PARTY_LICENSES.txt]
 
 checksum:
   name_template: checksums.txt
