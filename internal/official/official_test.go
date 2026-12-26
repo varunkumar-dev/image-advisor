@@ -130,3 +130,19 @@ func TestSelectNamesPatchAndAlternatives(t *testing.T) {
 		check(t, imgs[0].Patch, want)
 	}
 }
+
+func TestJavaUpdateIsRead(t *testing.T) {
+	for tag, want := range map[string]string{
+		"8u514-b01-jdk": "8.0.514", "8u514": "8.0.514", "8.98-8.0.514-jdk-almalinux10": "8.0.514", "17.70-17.0.21.1-jre": "17.0.21.1",
+		"25.0.1_8-jdk": "25.0.1", "3.13.9-slim": "3.13.9", "8-jdk": "8", "8ux": "", "jdk": "",
+	} {
+		if got := numberIn(tag); got != want {
+			t.Errorf("%s: got %q, want %q", tag, got, want)
+		}
+	}
+	// The second number is PyPy's own version, not Python's.
+	imgs, _, _ := Select("pypy", Parse("Tags: 3.12-8.1.1, 3.12, latest\nArchitectures: amd64\n"), nil, "2026-12-24")
+	if len(imgs) != 1 || imgs[0].Version != "3.12" || imgs[0].Patch != "" {
+		t.Errorf("%+v", imgs)
+	}
+}

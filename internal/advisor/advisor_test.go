@@ -510,6 +510,35 @@ func TestOtherBuildsAreTriedWhenOneIsAttacked(t *testing.T) {
 	}
 }
 
+// Every build that might fit is named, also those of images that were left out.
+func TestUntriedBuildsAreAllNamed(t *testing.T) {
+	for _, lines := range []int{11, 12, 13, 15} {
+		library := ""
+		for n := 11; n < 11+lines; n++ {
+			library += fmt.Sprintf("Tags: 3.%d-trixie, 3.%d\nArchitectures: amd64\n\nTags: 3.%d-bookworm\nArchitectures: amd64\n\n", n, n, n)
+		}
+		s := attacked{livetest.New(t).Client(t.TempDir()), library, func(string) bool { return false }, nil, &sync.Mutex{}, map[string]bool{}}
+		res, err := advise(s).Recommend(ctx, model.Request{Family: "python", Version: "3", MaxSizeMB: 1})
+		if err != nil || res.Pick != nil {
+			t.Fatalf("%v %+v", err, res)
+		}
+		named := map[string]bool{}
+		for _, x := range res.Rejected {
+			if x.Filter == "cannot-check" {
+				named[x.Image] = true
+			}
+		}
+		if len(s.seen) != maxLookups || len(named) != 2*lines-maxLookups {
+			t.Errorf("%d lines: looked at %d, named %d", lines, len(s.seen), len(named))
+		}
+		// With one that is good, the others do not matter.
+		res, err = advise(s).Recommend(ctx, model.Request{Family: "python", Version: "3"})
+		if err != nil || res.Pick == nil || strings.Contains(strings.Join(res.Warnings, " "), "distribution release") {
+			t.Errorf("%d lines: %v %v", lines, err, res.Warnings)
+		}
+	}
+}
+
 // The date is unknown if it is for any processor type.
 func TestLinuxSupportCoversEveryProcessorType(t *testing.T) {
 	c := livetest.New(t).Client(t.TempDir())

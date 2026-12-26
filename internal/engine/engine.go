@@ -45,7 +45,7 @@ var (
 	versionRE    = regexp.MustCompile(`^[0-9]{1,4}(\.[0-9]{1,4}){0,3}$`)
 	variantRE    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 	stuckRE      = regexp.MustCompile(`^([a-z][a-z._-]*?)[ :_-]?v?([0-9]+(?:\.[0-9]+)*)$`)
-	javaUpdateRE = regexp.MustCompile(`^(?:1\.8\.0[._]|8u)([0-9]{1,4})(?:-b[0-9]+)?$`)
+	javaUpdateRE = regexp.MustCompile(`^(?:1\.8\.0[._]|8u)([0-9]{1,4})$`)
 	osRE         = regexp.MustCompile(`^[a-z]{1,20}$`)
 )
 
@@ -67,6 +67,9 @@ func Normalize(r model.Request) (model.Request, error) {
 	}
 	r.Version = strings.TrimPrefix(clean(r.Version), "v")
 	r.Version = releaseLine(r.Family, r.Version)
+	if update, _, ok := strings.Cut(r.Version, "-b"); ok && javaUpdateRE.MatchString(update) {
+		return r, fmt.Errorf("version cannot have a Java build number, because it is not checked; ask for %s", update)
+	}
 	if r.Version != "" && !versionRE.MatchString(r.Version) {
 		return r, fmt.Errorf("version must be a number such as 3.13; leave it empty for the newest supported version")
 	}
@@ -215,6 +218,9 @@ func Recommend(s model.Snapshot, r model.Request, asOf time.Time) (model.Result,
 	res.Summary = summary(kept[0], r.Arch, s.KEV != nil)
 	res.Tiebreaker = tiebreaker(kept)
 	res.Why = why(kept, res)
+	for n := range kept {
+		kept[n].SizeMB = shownMB(kept[n].SizeMB) // the exact size decided ties
+	}
 	ranked := kept
 	if len(kept) > r.MaxCandidates {
 		kept = kept[:r.MaxCandidates]
@@ -528,7 +534,6 @@ func score(i model.Image, s model.Snapshot, archs []string, w weights, asOf time
 			out.ScoredArch = "" // no single one is the lowest
 		}
 	}
-	out.SizeMB = shownMB(out.SizeMB)
 	out.Score = round(lowest)
 	out.Vulns = countVulns(i, s.KEV, archs)
 	if len(archs) == 1 {
@@ -699,15 +704,19 @@ func tiebreaker(ranked []model.Scored) string {
 		top = max(top, i.Score)
 	}
 	var tied []string
+	last := ""
 	for _, i := range ranked[1:] {
 		if tie(top, i.Score) {
 			tied = append(tied, i.Image)
+			if i.SizeMB == ranked[0].SizeMB && (i.Libc == "glibc") == (ranked[0].Libc == "glibc") {
+				last = ", then the first name in the alphabet"
+			}
 		}
 	}
 	if len(tied) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("Scores within %.0f points of the best count as a tie, which glibc wins, then the smaller download. That put %s ahead of %s.", tieMargin, ranked[0].Image, strings.Join(tied, ", "))
+	return fmt.Sprintf("Scores within %.0f points of the best count as a tie, which glibc wins, then the smaller download%s. That put %s ahead of %s.", tieMargin, last, ranked[0].Image, strings.Join(tied, ", "))
 }
 
 // rivals are the pick and the images that only the score put behind it.
