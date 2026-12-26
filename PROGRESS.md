@@ -25,3 +25,18 @@ On 24 December 2026 we compared live lookups with a full Trivy scan of the same 
 - Of the 648 missed, 114 are in libraries bundled with Julia. Most of the rest are PHP problems that OSV hasn't linked to packages yet.
 - Live lookups also found about 3,500 that Trivy didn't, mostly on Ubuntu.
 - 25% of the shared findings have a different severity, because the sources differ.
+
+### Ubuntu images, after a fix
+
+On 25 December 2026 we compared 32 Ubuntu-based images again (amd64, releases 22.04 to 26.10). Before the fix, a vulnerability counted when an Ubuntu security notice listed it for any release, with its general severity instead of Ubuntu's.
+
+| Total over the 32 images | Before | After |
+| --- | --- | --- |
+| Called fixable, but not by Trivy | 335 | 29 |
+| Found by Trivy but not by us | 22 | 40 |
+| Shared findings with a different severity | 795 of 3,518 | 309 of 3,500 |
+
+- The 29 are in `gradle:9.9-jdk25`, in Go and Python software.
+- The 18 extra misses are all CVE-2026-40558 in Perl on 22.04 and 24.04. Ubuntu's notices list it only for other releases.
+- The other 22 misses are ImageMagick entries in `buildpack-deps:jammy`.
+- Six images on Debian, Alpine, AlmaLinux and Rocky Linux gave the same results as before.
