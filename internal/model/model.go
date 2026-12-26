@@ -58,7 +58,8 @@ type Image struct {
 	// OSEnded marks a distribution release that is out of support, so its
 	// vulnerability data is no longer complete.
 	OSEnded bool `json:"os_ended,omitempty"`
-	// OSEOL is when support for that release ends, or empty when that is unknown.
+	// OSEOL is when support for that release ends, or empty when that is unknown
+	// for any of the processor types asked for.
 	OSEOL     string     `json:"os_eol,omitempty"`
 	Libc      string     `json:"libc"` // glibc or musl
 	HasShell  bool       `json:"has_shell"`
@@ -81,7 +82,7 @@ func (i Image) Pinned() string { return i.Ref() + "@" + i.Digest }
 type Platform struct {
 	Arch     string    `json:"arch"`
 	Digest   string    `json:"digest"`
-	SizeMB   float64   `json:"size_mb"` // compressed download
+	SizeMB   float64   `json:"size_mb"` // compressed download, to the byte
 	Created  string    `json:"created"` // YYYY-MM-DD
 	Packages []Package `json:"packages"`
 	Vulns    []Vuln    `json:"vulns"`
@@ -143,16 +144,19 @@ type Result struct {
 
 // Scored is an image that passed every filter.
 type Scored struct {
-	Image     string  `json:"image"`
-	Pinned    string  `json:"pinned"`
-	Version   string  `json:"version,omitempty"`
-	Variant   string  `json:"variant"`
-	OS        string  `json:"os"`
-	Libc      string  `json:"libc"`
-	HasShell  bool    `json:"has_shell"`
-	SizeMB    float64 `json:"size_mb"`
-	Rebuilt   string  `json:"rebuilt"`
-	Supported string  `json:"supported_until,omitempty"`
+	Image  string `json:"image"`
+	Pinned string `json:"pinned"`
+	// DigestByArch names the builds that were checked. Pinned covers every
+	// processor type. Only the pick has it, to keep the answer short.
+	DigestByArch map[string]string `json:"digest_by_arch,omitempty"`
+	Version      string            `json:"version,omitempty"`
+	Variant      string            `json:"variant"`
+	OS           string            `json:"os"`
+	Libc         string            `json:"libc"`
+	HasShell     bool              `json:"has_shell"`
+	SizeMB       float64           `json:"size_mb"` // rounded up to 0.1
+	Rebuilt      string            `json:"rebuilt"`
+	Supported    string            `json:"supported_until,omitempty"`
 	// OSSupported is the same for the Linux distribution underneath.
 	OSSupported string  `json:"os_supported_until,omitempty"`
 	Score       float64 `json:"score"`

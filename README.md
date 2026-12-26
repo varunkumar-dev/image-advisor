@@ -95,7 +95,7 @@ Then ask for what you need, such as "write a Dockerfile for this project". The m
 
 ### How much context it uses
 
-Very little. There's only one tool, and its description and options are about 2,800 characters, or under 1,000 tokens by our estimate. Some apps also load the description of the answer's format, which adds about 6,300 characters.
+Very little. There's only one tool, and its description and options are about 2,800 characters, or under 1,000 tokens by our estimate. Some apps also load the description of the answer's format, which adds about 6,500 characters.
 
 A typical answer is another 2,300 to 3,200 characters, also around 1,000 tokens. It gives vulnerability counts, not the full list, and names only the ones being used in attacks. So `python:3.13`, with hundreds of vulnerabilities, takes no more room than a clean image.
 
@@ -118,7 +118,7 @@ Only `--family` is required. The AI app has the same options, written with under
 | `--libc` | `any` | `glibc` or `musl`. Choose `glibc` if you install prebuilt binaries that have no musl version, such as PyTorch |
 | `--os` | `any` | One distribution, such as `debian` |
 | `--needs-shell` | `unknown` | `yes` removes images that have no shell |
-| `--max-size-mb` | no limit | The largest download you accept |
+| `--max-size-mb` | no limit | The largest download you accept, compared to the byte. Sizes are shown rounded up to 0.1 MB |
 | `--priority` | `security` | `security`, `balanced` or `size`. See the [score table](#how-it-chooses) |
 | `--max-candidates` | `5` | How many ranked images to show, up to 10 |
 | `--sources` | `official,verified` | Allowed publishers. Every image covered today is official, so this changes nothing yet |
@@ -138,7 +138,7 @@ Some common names work as shortcuts for `--family`:
 | `mongodb` | `mongo` |
 | `mosquitto` | `eclipse-mosquitto` |
 
-`jre` only sets the family. For the smaller image that just runs Java, add `--variant jre`. Give the version separately: `--family java --version 8`, not `java8`. For Java 8, `1.8` works too.
+`jre` only sets the family. For the smaller image that just runs Java, add `--variant jre`. Give the version separately: `--family java --version 8`, not `java8`. For Java 8, `1.8` works too. An update, such as `1.8.0_392` or `8u392`, is treated as an exact version.
 
 The exit code tells a script what happened: `0` for a recommendation, `2` when no image fits the request, `3` when none was recommended but one that couldn't be checked might fit, and `1` for any other problem, such as a wrong option or an unreachable source.
 
@@ -154,11 +154,11 @@ First it throws out images that can't be right:
 - Docker lists them as deprecated. The answer names the official replacements.
 - Their contents can't be checked. The answer says so and never shows them as clean.
 
-With several processor types, all of them have to pass. Each gets a score of its own, and the lowest one counts. The full answer gives the scores and the vulnerability counts for each, and names the one that set the score. The size shown is that of the largest build, and the rebuild date that of the oldest, or unknown if any of them has none.
+With several processor types, all of them have to pass. Each gets a score of its own, and the lowest one counts. The full answer gives the scores and the vulnerability counts for each, and names the one that set the score. The size shown is that of the largest build, and the rebuild date that of the oldest. The rebuild date and the end of Linux support are unknown if they are for any of them. The digest can cover processor types you didn't ask about, and those are not checked. The answer says which ones were, and the full one gives the digest of each build.
 
 The main counts cover all of them, with each vulnerability counted once. One that has a fix for only some of the packages or processor types it affects counts as fixable, and the answer says so. If it's critical or high where it has no fix, it counts as unfixed among the critical and high ones.
 
-An image is often published on several distribution releases, such as Debian trixie and bookworm. Only Docker's usual one is compared, unless it can't be checked or doesn't fit. Then up to two others are tried. If some were left untried and nothing fits, the answer names them.
+An image is often published on several distribution releases, such as Debian trixie and bookworm. Only Docker's usual one is compared, unless it can't be checked or doesn't fit. Then up to two others are tried. If there is still nothing that fits, or only images with a vulnerability that's being used in attacks, the search goes on, up to 12 images for one request. The answer says how many were left untried, and names them if nothing fits.
 
 If nothing is left, it tells you which rule removed the most. It never relaxes a rule quietly.
 
@@ -176,7 +176,7 @@ For vulnerabilities, each one adds a penalty: 8 for critical, 3 for high, 1 for 
 
 Vulnerabilities with no fix yet are left out because Debian and Ubuntu list them but Alpine mostly doesn't, so counting them would punish the distributions that tell you more. The answer still shows the totals. So a high score doesn't mean there are no unfixed ones, and the answer says how many of those are critical or high. An image's score depends only on its own facts and the date, not on what it's compared with.
 
-An image with a vulnerability that's being used in attacks and has no fix yet only comes first when nothing else fits, whatever its score. Then the answer warns you.
+An image with a vulnerability that's being used in attacks and has no fix yet only comes first when no other image compared fits, whatever its score. Then the answer warns you, and says so if there are more it could have looked at.
 
 Otherwise the highest score wins. Images within 3 points of each other are a tie. glibc wins a tie, then the smaller download, and the answer says so. If nobody publishes a support date, the image stays in but gets 0 for support and a warning.
 
