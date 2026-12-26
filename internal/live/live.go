@@ -245,10 +245,10 @@ type Contents struct {
 }
 
 // Contents describes one platform of an image. It never changes for a digest,
-// so it is looked up once. The number in the key goes up when sbom.Parse changes,
-// so that lists read the old way are not used.
+// so it is looked up once. The number in the key goes up when sbom.Parse or what
+// is kept changes, so that data saved the old way is not used.
 func (c *Client) Contents(ctx context.Context, repo, digest, arch string) (Contents, error) {
-	p, _, err := saved(ctx, c.Cache, "contents/4/"+repo+"@"+digest+"/"+arch, cache.Forever, func(ctx context.Context) (Contents, error) {
+	p, _, err := saved(ctx, c.Cache, "contents/5/"+repo+"@"+digest+"/"+arch, cache.Forever, func(ctx context.Context) (Contents, error) {
 		var p Contents
 		var err error
 		for _, m := range c.Mirrors {
@@ -318,7 +318,7 @@ func (c *Client) contents(ctx context.Context, repo, digest, arch string) (Conte
 	for _, l := range mf.Layers {
 		size += l.Size
 	}
-	p.Platform.Digest, p.Platform.SizeMB, p.Platform.Created = image.String(), float64(size/1e5)/10, created(cfg)
+	p.Platform.Digest, p.Platform.SizeMB, p.Platform.Created = image.String(), float64(size)/1e6, created(cfg)
 
 	if <-docRead; docErr != nil {
 		return p, docErr

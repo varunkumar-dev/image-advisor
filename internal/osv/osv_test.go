@@ -62,6 +62,28 @@ func TestFailuresAreNotZeroVulnerabilities(t *testing.T) {
 	}
 }
 
+// A null is not an answer, so it must not be saved as no vulnerabilities.
+func TestDamagedMatchesAreNotSaved(t *testing.T) {
+	for _, damaged := range []string{`null`, `{"vulns":[null]}`, `{"vulns":[{"modified":"1"}]}`} {
+		row := damaged
+		c := server(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/querybatch" {
+				fmt.Fprintf(w, `{"results":[%s]}`, row)
+				return
+			}
+			fmt.Fprint(w, named("GHSA-1", `{"affected":[{"package":{"name":"a","ecosystem":"npm"}}]}`))
+		})
+		pkgs := []model.Package{{Ecosystem: "npm", Name: "a", Version: "1"}}
+		if v, _, _, err := c.Vulns(context.Background(), pkgs); err == nil {
+			t.Fatalf("%s was read as %v", damaged, v)
+		}
+		row = `{"vulns":[{"id":"GHSA-1","modified":"1"}]}`
+		if v, _, _, err := c.Vulns(context.Background(), pkgs); err != nil || len(v) != 1 {
+			t.Fatalf("after %s: %v %v", damaged, v, err)
+		}
+	}
+}
+
 func TestVulns(t *testing.T) {
 	p := model.Package{Ecosystem: "Debian:13", Name: "pam", Version: "1"}
 	recs := map[string]string{

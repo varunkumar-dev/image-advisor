@@ -3,6 +3,7 @@ package advisor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -391,5 +392,137 @@ func TestOtherBuildsAreTriedAfterAnyRejection(t *testing.T) {
 	res, err := advise(other{c}).Recommend(ctx, model.Request{Family: "python", MaxSizeMB: 0.01})
 	if err != nil || res.Pick != nil || !strings.HasPrefix(reason(res, "python:3.13-bookworm"), "size: ") {
 		t.Fatalf("%v %+v", err, res)
+	}
+}
+
+// attacked has Python builds on several distribution releases. The tags that
+// attacked accepts contain a vulnerability that is being used in attacks and has
+// no fix. Reading a tag that slow accepts takes too long.
+type attacked struct {
+	*live.Client
+	library        string
+	attacked, slow func(tag string) bool
+	mu             *sync.Mutex
+	seen           map[string]bool
+}
+
+func (a attacked) Library(context.Context) (map[string]string, cache.Info, error) {
+	return map[string]string{"python": a.library}, cache.Info{At: now}, nil
+}
+
+func (a attacked) Support(ctx context.Context) (map[string][]model.Cycle, cache.Info, error) {
+	m, i, err := a.Client.Support(ctx)
+	if m["python"] = nil; err == nil {
+		for n := 30; n > 10; n-- {
+			m["python"] = append(m["python"], model.Cycle{Name: fmt.Sprintf("3.%d", n), EOL: "2099-10-31"})
+		}
+	}
+	return m, i, err
+}
+
+func (a attacked) Digest(_ context.Context, _, tag string) (string, cache.Info, error) {
+	return tag, cache.Info{At: now}, nil
+}
+
+func (a attacked) Contents(ctx context.Context, _, tag, arch string) (live.Contents, error) {
+	a.mu.Lock()
+	a.seen[tag] = true
+	a.mu.Unlock()
+	if a.slow != nil && a.slow(tag) {
+		<-ctx.Done()
+		return live.Contents{}, ctx.Err()
+	}
+	var c live.Contents
+	c.OS, c.OSVersion, c.Libc, c.HasShell = "debian", "13", "glibc", true
+	c.Platform = model.Platform{Arch: arch, Digest: tag + arch, SizeMB: 40, Created: "2026-12-20"}
+	c.Packages = []model.Package{{Name: tag}}
+	return c, nil
+}
+
+func (a attacked) Vulns(_ context.Context, pkgs []model.Package) ([]model.Vuln, bool, cache.Info, error) {
+	if a.attacked(pkgs[0].Name) {
+		return []model.Vuln{{ID: "CVE-2020-1", Severity: "HIGH"}}, true, cache.Info{At: now}, nil
+	}
+	return nil, true, cache.Info{At: now}, nil
+}
+
+// An image that is being attacked is only recommended after looking for a better
+// one on the other distribution releases.
+func TestOtherBuildsAreTriedWhenOneIsAttacked(t *testing.T) {
+	releases := []string{"trixie", "bookworm", "bullseye", "buster", "forky"}
+	build := func(line, release string, usual bool) string {
+		tags := "3." + line + ".1-" + release + ", 3." + line + "-" + release
+		if usual {
+			tags += ", 3." + line
+		}
+		return "Tags: " + tags + "\nArchitectures: amd64\n\n"
+	}
+	one, many := "", ""
+	for n, r := range releases {
+		one += build("13", r, n == 0)
+	}
+	for line := 13; line < 23; line++ {
+		for n, r := range releases[:3] {
+			many += build(fmt.Sprint(line), r, n == 0)
+		}
+	}
+	is := func(tags ...string) func(string) bool {
+		return func(t string) bool { return slices.Contains(tags, t) }
+	}
+	all := func(string) bool { return true }
+	const flagged, unread = "The pick contains a known-exploited vulnerability", "might fit without a vulnerability that is being used in attacks"
+	for _, c := range []struct {
+		name, library, version string
+		attacked, slow         func(string) bool
+		pick                   string // empty for any that is attacked
+		looked                 int
+		warning                string
+	}{
+		{"usual one is clean", one, "", is(), nil, "3.13", 1, ""},
+		{"next one is clean", one, "", is("3.13"), nil, "3.13-bookworm", 3, "2 more builds on other distribution releases might fit, but were not compared."},
+		{"only the last one is clean", one, "", func(t string) bool { return t != "3.13-forky" }, nil, "3.13-forky", 5, ""},
+		{"none is clean", one, "", all, nil, "", 5, ""},
+		{"too many to look at", many, "3", all, nil, "", maxLookups, "18 more builds on other distribution releases " + unread + ", but were not compared."},
+		{"others are slow", one, "", all, is("3.13-bookworm", "3.13-bullseye"), "", 3, "2 more builds on other distribution releases " + unread + ", but were not compared."},
+	} {
+		s := attacked{livetest.New(t).Client(t.TempDir()), c.library, c.attacked, c.slow, &sync.Mutex{}, map[string]bool{}}
+		a := advise(s)
+		if c.slow != nil {
+			a.Timeout = 2 * time.Second
+		}
+		res, err := a.Recommend(ctx, model.Request{Family: "python", Version: c.version})
+		if err != nil || res.Pick == nil {
+			t.Fatalf("%s: %v %+v", c.name, err, res)
+		}
+		warnings := strings.Join(res.Warnings, "\n")
+		if (c.pick != "" && res.Pick.Image != "python:"+c.pick) || strings.Contains(warnings, flagged) != (c.pick == "") {
+			t.Errorf("%s: picked %s, %s", c.name, res.Pick.Image, warnings)
+		}
+		if len(s.seen) != c.looked {
+			t.Errorf("%s: looked at %v", c.name, s.seen)
+		}
+		if !strings.Contains(warnings, c.warning) || (c.warning == "" && strings.Contains(warnings, "not compared")) {
+			t.Errorf("%s: %s", c.name, warnings)
+		}
+		if c.name == "none is clean" && !strings.Contains(strings.Join(res.NextSteps, " "), "ask the user") {
+			t.Errorf("%s: %v", c.name, res.NextSteps)
+		}
+	}
+}
+
+// The date is unknown if it is for any processor type.
+func TestLinuxSupportCoversEveryProcessorType(t *testing.T) {
+	c := livetest.New(t).Client(t.TempDir())
+	for _, x := range []struct{ eol, want string }{{"2098-01-01", "2098-01-01"}, {"", ""}} {
+		s := uneven{c, "arm64"}
+		support, _, err := s.Support(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		support["alpine"] = []model.Cycle{{Name: "3.9", EOL: x.eol}}
+		img := model.Image{Repo: "python", Tag: "3.13-slim", Platforms: []model.Platform{{Arch: "amd64"}, {Arch: "arm64"}}}
+		if _, err := advise(s).fill(ctx, &img, []string{"amd64", "arm64"}, support, now, &evidence{stale: map[string]time.Time{}, used: map[string]bool{}}); err != nil || img.OSEOL != x.want {
+			t.Errorf("%q: got %q, %v", x.eol, img.OSEOL, err)
+		}
 	}
 }

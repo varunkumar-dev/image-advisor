@@ -117,7 +117,7 @@ func (c *Client) Vulns(ctx context.Context, pkgs []model.Package) (found []model
 	for _, e := range distributions(pkgs) {
 		asked = append(asked, model.Package{Ecosystem: e, Name: control, Version: "0"})
 	}
-	b, info, err := c.Cache.Get(ctx, "osv/match/"+string(key), matchTTL, func(ctx context.Context) ([]byte, error) {
+	b, info, err := c.Cache.Get(ctx, "osv/match/2/"+string(key), matchTTL, func(ctx context.Context) ([]byte, error) {
 		m, err := c.matches(ctx, asked)
 		if err != nil {
 			return nil, err
@@ -180,7 +180,7 @@ func (c *Client) matches(ctx context.Context, pkgs []model.Package) (map[string]
 				body.Queries = append(body.Queries, t.q)
 			}
 			var resp struct {
-				Results []struct {
+				Results []*struct {
 					Vulns []struct {
 						ID       string `json:"id"`
 						Modified string `json:"modified"`
@@ -196,7 +196,14 @@ func (c *Client) matches(ctx context.Context, pkgs []model.Package) (map[string]
 			}
 			var next []item
 			for i, r := range resp.Results {
+				// No vulnerabilities is {}. A null says nothing about the package.
+				if r == nil {
+					return nil, fmt.Errorf("osv: no result for %s", todo[i].q.Package.Name)
+				}
 				for _, v := range r.Vulns {
+					if v.ID == "" {
+						return nil, fmt.Errorf("osv: a vulnerability without an ID for %s", todo[i].q.Package.Name)
+					}
 					m := out[v.ID]
 					out[v.ID] = match{Modified: v.Modified, Packages: append(m.Packages, todo[i].n)}
 				}

@@ -25,7 +25,7 @@ type Input struct {
 	OS            string   `json:"os,omitempty" jsonschema:"limit to one distribution, such as debian or alpine; default any"`
 	NeedsShell    string   `json:"needs_shell,omitempty" jsonschema:"yes if start scripts need a shell, no, or unknown (default)"`
 	Sources       []string `json:"sources,omitempty" jsonschema:"allowed publishers: official, verified, community; default official and verified"`
-	MaxCandidates int      `json:"max_candidates,omitempty" jsonschema:"how many images to compare, 1 to 10; default 5"`
+	MaxCandidates int      `json:"max_candidates,omitempty" jsonschema:"how many ranked images to show, 1 to 10; default 5"`
 	MaxSizeMB     float64  `json:"max_size_mb,omitempty" jsonschema:"largest compressed download in MB; default no limit"`
 	Priority      string   `json:"priority,omitempty" jsonschema:"security (default), balanced or size"`
 	Offline       bool     `json:"offline,omitempty" jsonschema:"use only what earlier requests saved, without the network"`

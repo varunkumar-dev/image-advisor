@@ -153,7 +153,7 @@ func recommend(ctx context.Context, args []string, out io.Writer) error {
 	f.StringVar(&r.OS, "os", "any", "distribution, such as debian")
 	f.StringVar(&r.NeedsShell, "needs-shell", "unknown", "yes, no or unknown")
 	sources := f.String("sources", "official,verified", "allowed publishers, separated by commas")
-	f.IntVar(&r.MaxCandidates, "max-candidates", 5, "images to compare, 1 to 10")
+	f.IntVar(&r.MaxCandidates, "max-candidates", 5, "ranked images to show, 1 to 10")
 	f.Float64Var(&r.MaxSizeMB, "max-size-mb", 0, "largest compressed download (0 = no limit)")
 	f.StringVar(&r.Priority, "priority", "security", "security, balanced or size")
 	f.BoolVar(&r.Offline, "offline", false, "use only what earlier requests saved")
@@ -182,7 +182,8 @@ func printText(w io.Writer, r model.Result) {
 	if r.Pick == nil {
 		fmt.Fprintln(w, r.Message)
 	} else {
-		fmt.Fprintf(w, "FROM %s\n\n%s\n%s\n\n", r.Pick.Pinned, r.Why, r.Summary)
+		fmt.Fprintf(w, "FROM %s\n\n%s\n%s\n", r.Pick.Pinned, r.Why, r.Summary)
+		fmt.Fprintf(w, "Checked for %s. The digest can cover other processor types, which were not checked.\n\n", strings.Join(r.Arch, " and "))
 		fmt.Fprintf(w, "%-34s %6s %9s %7s %8s %11s  %-15s  %s\n", "IMAGE", "SCORE", "SIZE MB", "VULNS", "FIXABLE", "REBUILT", "SUPPORTED UNTIL", "LINUX UNTIL")
 		all := append([]model.Scored{*r.Pick}, r.RunnersUp...)
 		for _, s := range append(all, r.OtherCompared...) {
@@ -197,6 +198,9 @@ func printText(w io.Writer, r model.Result) {
 	}
 	for _, x := range r.Warnings {
 		fmt.Fprintf(w, "Warning: %s\n", x)
+	}
+	if len(r.NextSteps) > 1 { // the first one repeats the FROM line
+		fmt.Fprintf(w, "Next: %s\n", strings.Join(r.NextSteps[1:], " "))
 	}
 	fmt.Fprintf(w, "\nChecked %s. Oldest data used: %s.\n", r.Freshness.CheckedAt, r.Freshness.OldestData)
 }
