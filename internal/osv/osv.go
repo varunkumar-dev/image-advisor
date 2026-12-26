@@ -117,7 +117,7 @@ func (c *Client) Vulns(ctx context.Context, pkgs []model.Package) (found []model
 	for _, e := range distributions(pkgs) {
 		asked = append(asked, model.Package{Ecosystem: e, Name: control, Version: "0"})
 	}
-	b, info, err := c.Cache.Get(ctx, "osv/match/2/"+string(key), matchTTL, func(ctx context.Context) ([]byte, error) {
+	b, info, err := c.Cache.Get(ctx, "osv/match/3/"+string(key), matchTTL, func(ctx context.Context) ([]byte, error) {
 		m, err := c.matches(ctx, asked)
 		if err != nil {
 			return nil, err
@@ -201,8 +201,10 @@ func (c *Client) matches(ctx context.Context, pkgs []model.Package) (map[string]
 					return nil, fmt.Errorf("osv: no result for %s", todo[i].q.Package.Name)
 				}
 				for _, v := range r.Vulns {
-					if v.ID == "" {
-						return nil, fmt.Errorf("osv: a vulnerability without an ID for %s", todo[i].q.Package.Name)
+					// Records are saved for each time they were modified, so
+					// without that an old one could be used.
+					if v.ID == "" || v.Modified == "" {
+						return nil, fmt.Errorf("osv: a vulnerability without an ID or a date for %s", todo[i].q.Package.Name)
 					}
 					m := out[v.ID]
 					out[v.ID] = match{Modified: v.Modified, Packages: append(m.Packages, todo[i].n)}

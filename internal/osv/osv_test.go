@@ -36,16 +36,16 @@ func TestMatchesFollowsPages(t *testing.T) {
 		var in struct{ Queries []query }
 		json.NewDecoder(r.Body).Decode(&in)
 		if calls == 1 {
-			fmt.Fprint(w, `{"results":[{"vulns":[{"id":"X"}]},{"vulns":[{"id":"X"}],"next_page_token":"n"}]}`)
+			fmt.Fprint(w, `{"results":[{"vulns":[{"id":"X","modified":"1"}]},{"vulns":[{"id":"X","modified":"1"}],"next_page_token":"n"}]}`)
 			return
 		}
 		if len(in.Queries) != 1 || in.Queries[0].PageToken != "n" || in.Queries[0].Package.Name != "b" {
 			t.Errorf("second page query = %+v", in.Queries)
 		}
-		fmt.Fprint(w, `{"results":[{"vulns":[{"id":"Y"}]}]}`)
+		fmt.Fprint(w, `{"results":[{"vulns":[{"id":"Y","modified":"1"}]}]}`)
 	})
 	got, err := c.matches(context.Background(), []model.Package{a, b})
-	want := map[string]match{"X": {Packages: []int{0, 1}}, "Y": {Packages: []int{1}}}
+	want := map[string]match{"X": {Modified: "1", Packages: []int{0, 1}}, "Y": {Modified: "1", Packages: []int{1}}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("%v %v", err, got)
 	}
@@ -64,7 +64,7 @@ func TestFailuresAreNotZeroVulnerabilities(t *testing.T) {
 
 // A null is not an answer, so it must not be saved as no vulnerabilities.
 func TestDamagedMatchesAreNotSaved(t *testing.T) {
-	for _, damaged := range []string{`null`, `{"vulns":[null]}`, `{"vulns":[{"modified":"1"}]}`} {
+	for _, damaged := range []string{`null`, `{"vulns":[null]}`, `{"vulns":[{"modified":"1"}]}`, `{"vulns":[{"id":"GHSA-1"}]}`} {
 		row := damaged
 		c := server(t, func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/v1/querybatch" {
@@ -116,7 +116,7 @@ func TestSameCVEFromTwoRecordsCountsOnce(t *testing.T) {
 	p := []model.Package{{Ecosystem: "npm", Name: "a", Version: "1"}}
 	c := server(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/querybatch" {
-			fmt.Fprint(w, `{"results":[{"vulns":[{"id":"GHSA-1"},{"id":"GHSA-2"},{"id":"MAL-1"}]}]}`)
+			fmt.Fprint(w, `{"results":[{"vulns":[{"id":"GHSA-1","modified":"1"},{"id":"GHSA-2","modified":"1"},{"id":"MAL-1","modified":"1"}]}]}`)
 			return
 		}
 		sev := map[string]string{"/v1/vulns/GHSA-1": "HIGH", "/v1/vulns/GHSA-2": "LOW"}[r.URL.Path]
@@ -130,7 +130,7 @@ func TestSameCVEFromTwoRecordsCountsOnce(t *testing.T) {
 
 func TestReleaseWithoutDataIsAnError(t *testing.T) {
 	// OSV keeps a few old advisories for releases it no longer follows.
-	for answer, want := range map[string]error{`{"vulns":[{"id":"DEBIAN-CVE-2010-1"}]}`: nil, `{"vulns":[{"id":"DSA-1"}]}`: ErrNoData, `{}`: ErrNoData} {
+	for answer, want := range map[string]error{`{"vulns":[{"id":"DEBIAN-CVE-2010-1","modified":"1"}]}`: nil, `{"vulns":[{"id":"DSA-1","modified":"1"}]}`: ErrNoData, `{}`: ErrNoData} {
 		c := server(t, func(w http.ResponseWriter, r *http.Request) {
 			var in struct{ Queries []query }
 			json.NewDecoder(r.Body).Decode(&in)

@@ -81,7 +81,11 @@ var (
 	versionTag = regexp.MustCompile(`^v?(\d+(?:\.\d+){0,3})(?:-(.+))?$`)
 	// Java's tags have a build number, as in 25.0.1_8-jdk.
 	number = regexp.MustCompile(`^v?(\d+(?:\.\d+)*)(?:[-_]|$)`)
-	digits = regexp.MustCompile(`^\d+(\.\d+)*$`)
+	// Java 8 has tags such as 8u392-b08-jdk for 8.0.392.
+	javaUpdate = regexp.MustCompile(`^8u(\d+)(?:-|$)`)
+	// Azul puts its own version before Java's, as in 8.98-8.0.392-jdk.
+	afterOwn = regexp.MustCompile(`^\d+\.\d+-(\d+(?:\.\d+){2,})(?:-|$)`)
+	digits   = regexp.MustCompile(`^\d+(\.\d+)*$`)
 	// Words in a tag that name the distribution rather than a different product.
 	distro = regexp.MustCompile(`^(alpine|debian|ubuntu|fedora|centos|rocky(linux)?|alma(linux)?|oracle(linux)?|ol|ubi|al|amazonlinux|photon|wolfi|windowsservercore|nanoserver|ltsc|sid|forky|trixie|bookworm|bullseye|buster|resolute|questing|plucky|noble|jammy|focal)[\d.]*$`)
 	small  = regexp.MustCompile(`^(slim|minimal|alpine[\d.]*)$`)
@@ -269,13 +273,27 @@ func Select(family string, builds []Build, cycles []model.Cycle, today string) (
 	return out, cycles, def
 }
 
+// numberIn is the version that a tag starts with, or "" when there is none.
+func numberIn(tag string) string {
+	if m := javaUpdate.FindStringSubmatch(tag); m != nil {
+		return "8.0." + m[1]
+	}
+	if m := afterOwn.FindStringSubmatch(tag); m != nil {
+		return m[1]
+	}
+	if m := number.FindStringSubmatch(tag); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
 // patchOf is the most exact version among the tags of a release line, or "" when
 // they give nothing beyond the line itself.
 func patchOf(tags []string, line string) string {
 	out := ""
 	for _, t := range tags {
-		if m := number.FindStringSubmatch(t); line != "" && m != nil && strings.HasPrefix(m[1], line+".") && len(m[1]) > len(out) {
-			out = m[1]
+		if n := numberIn(t); line != "" && strings.HasPrefix(n, line+".") && len(n) > len(out) {
+			out = n
 		}
 	}
 	return out
@@ -285,7 +303,7 @@ func patchOf(tags []string, line string) string {
 func exactTag(tags []string, patch string) string {
 	out := ""
 	for _, t := range tags {
-		if m := number.FindStringSubmatch(t); patch != "" && m != nil && m[1] == patch && (out == "" || len(t) < len(out)) {
+		if patch != "" && numberIn(t) == patch && (out == "" || len(t) < len(out)) {
 			out = t
 		}
 	}
