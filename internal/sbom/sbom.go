@@ -92,13 +92,22 @@ func Parse(b []byte) (Contents, error) {
 		out.Libc = "musl"
 	}
 	pkgs := map[model.Package]bool{}
+	covered := false // whether the distribution's own packages will be checked
 	for _, u := range system {
 		out.HasShell = out.HasShell || slices.Contains([]string{"bash", "dash", "busybox"}, u.Name)
-		if eco != "" && u.Version != "" {
-			for _, p := range systemPackages(eco, u) {
-				pkgs[p] = true
-			}
+		if eco == "" {
+			continue
 		}
+		if u.Version == "" {
+			out.Problem = "its contents list gives no version for some of its Linux packages"
+			continue
+		}
+		for _, p := range systemPackages(eco, u) {
+			pkgs[p], covered = true, true
+		}
+	}
+	if eco != "" && !covered && out.Problem == "" {
+		out.Problem = "its contents list names no Linux packages that can be checked"
 	}
 	owned := ownedBySystem(doc.Relationships, systemIDs)
 	for id, u := range language {

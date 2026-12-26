@@ -457,82 +457,120 @@ func reject(i model.Image, s model.Snapshot, f model.Family, r model.Request, wa
 }
 
 // score rates an image by its own facts alone, so that it does not depend on
-// what the image is compared with.
+// what the image is compared with. Each processor type gets a score of its own
+// and the lowest counts, so an image that is better on every one of them is
+// better overall.
 func score(i model.Image, s model.Snapshot, archs []string, w weights, asOf time.Time) model.Scored {
 	out := model.Scored{Image: i.Ref(), Pinned: i.Pinned(), Version: most(i.Patch, i.Version), Variant: variantName(i.Variant), OS: i.OS + " " + i.OSVersion, Libc: i.Libc, HasShell: i.HasShell, OSSupported: i.OSEOL}
-	worst, exploited, all := -1.0, []string{}, map[string]model.Vuln{}
-	out.Vulns.ByArch = map[string]model.VulnCount{}
+	shared := model.Breakdown{}
+	if c, ok := cycleOf(s.Families[i.Family], i.Version); ok {
+		out.Supported = c.EOL
+		if t, err := time.Parse(dateLayout, c.EOL); err == nil {
+			shared.Support = w.support * clamp(days(asOf, t)/30.4/24)
+		}
+	}
+	if i.Publisher == "official" || i.Publisher == "verified" {
+		shared.Trust = w.trust
+	}
+	out.ScoreByArch = map[string]float64{}
+	lowest := math.Inf(1)
 	for _, a := range archs {
 		p, _ := platform(i, a)
+		// The largest download and the oldest build are shown, whichever
+		// processor type they are for.
 		if out.Rebuilt == "" || p.Created < out.Rebuilt {
 			out.Rebuilt = p.Created
 		}
 		out.SizeMB = max(out.SizeMB, p.SizeMB)
-		var count model.VulnCount
-		penalty := 0.0
-		for _, v := range p.Vulns {
-			count.Add(v)
-			// Worse in one build than in another counts as worse.
-			if o, ok := all[v.ID]; ok {
-				v.Fixable = v.Fixable || o.Fixable
-				if severityPoints[o.Severity] > severityPoints[v.Severity] {
-					v.Severity = o.Severity
-				}
-			}
-			all[v.ID] = v
+		b := shared
+		b.Security = w.security / (1 + penalty(p.Vulns, s.KEV)/penaltyScale)
+		if t, err := time.Parse(dateLayout, p.Created); err == nil {
+			b.Rebuild = w.rebuild * clamp((90-days(t, asOf))/(90-14))
 		}
-		out.Vulns.ByArch[a] = count
-		for _, v := range p.Vulns {
-			pts := severityPoints[v.Severity]
-			if pts == 0 {
-				pts = severityPoints["UNKNOWN"]
-			}
-			if !v.Fixable {
-				// Debian and Ubuntu list vulnerabilities that have no fix, but
-				// Alpine and others mostly do not. Counting them would punish the
-				// more open ones.
-				pts = 0
-			}
-			if slices.Contains(s.KEV, v.ID) {
-				exploited = append(exploited, v.ID)
-				pts += exploitedPenalty
-			}
-			penalty += pts
-		}
-		if penalty > worst {
-			worst, out.Vulns.ScoredArch = penalty, a
-		} else if penalty == worst {
-			out.Vulns.ScoredArch = "" // no single one is the worst
+		b.Size = w.size * clamp(1-math.Log10(max(p.SizeMB, 10)/10)/2)
+		total := b.Security + b.Rebuild + b.Support + b.Trust + b.Size
+		out.ScoreByArch[a] = round(total)
+		if total < lowest {
+			lowest, out.ScoredArch = total, a
+			out.Breakdown = model.Breakdown{Security: round(b.Security), Rebuild: round(b.Rebuild), Support: round(b.Support), Trust: round(b.Trust), Size: round(b.Size)}
+		} else if total == lowest {
+			out.ScoredArch = "" // no single one is the lowest
 		}
 	}
-	for _, v := range all {
-		out.Vulns.Add(v)
-	}
+	out.Score = round(lowest)
+	out.Vulns = countVulns(i, s.KEV, archs)
 	if len(archs) == 1 {
-		out.Vulns.ByArch, out.Vulns.ScoredArch = nil, ""
+		out.ScoreByArch, out.ScoredArch = nil, ""
 	}
-	slices.Sort(exploited)
-	out.Vulns.KnownExploited = slices.Compact(exploited)
-	clamp := func(v float64) float64 { return max(0, min(1, v)) }
-	b := model.Breakdown{Security: w.security / (1 + worst/penaltyScale)}
-	if t, err := time.Parse(dateLayout, out.Rebuilt); err == nil {
-		b.Rebuild = w.rebuild * clamp((90-days(t, asOf))/(90-14))
-	}
-	if c, ok := cycleOf(s.Families[i.Family], i.Version); ok {
-		out.Supported = c.EOL
-		if t, err := time.Parse(dateLayout, c.EOL); err == nil {
-			b.Support = w.support * clamp(days(asOf, t)/30.4/24)
-		}
-	}
-	if i.Publisher == "official" || i.Publisher == "verified" {
-		b.Trust = w.trust
-	}
-	b.Size = w.size * clamp(1-math.Log10(max(out.SizeMB, 10)/10)/2)
-	out.Score = round(b.Security + b.Rebuild + b.Support + b.Trust + b.Size)
-	out.Breakdown = model.Breakdown{Security: round(b.Security), Rebuild: round(b.Rebuild), Support: round(b.Support), Trust: round(b.Trust), Size: round(b.Size)}
 	return out
 }
 
+// penalty adds up what the vulnerabilities of one build cost it.
+func penalty(vulns []model.Vuln, kev []string) float64 {
+	sum := 0.0
+	for _, v := range vulns {
+		pts := severityPoints[v.Severity]
+		if pts == 0 {
+			pts = severityPoints["UNKNOWN"]
+		}
+		if !v.Fixable {
+			// Debian and Ubuntu list vulnerabilities that have no fix, but
+			// Alpine and others mostly do not. Counting them would punish the
+			// more open ones.
+			pts = 0
+		}
+		if slices.Contains(kev, v.ID) {
+			pts += exploitedPenalty
+		}
+		sum += pts
+	}
+	return sum
+}
+
+// countVulns counts each vulnerability once. The same one can be worse, or lack
+// a fix, on only some processor types. How bad it is and whether it has a fix
+// are only ever read from the same build, so that a fix for one build does not
+// hide a problem in another.
+func countVulns(i model.Image, kev, archs []string) model.VulnSummary {
+	type finding struct{ fixed, unfixed, severeFixed, severeUnfixed bool }
+	out, all := model.VulnSummary{ByArch: map[string]model.VulnCount{}, KnownExploited: []string{}}, map[string]finding{}
+	for _, a := range archs {
+		p, _ := platform(i, a)
+		var count model.VulnCount
+		for _, v := range p.Vulns {
+			count.Add(v)
+			f := all[v.ID]
+			f.fixed, f.unfixed = f.fixed || v.Fixable, f.unfixed || !v.Fixable
+			f.severeFixed, f.severeUnfixed = f.severeFixed || v.Severe() && v.Fixable, f.severeUnfixed || v.Severe() && !v.Fixable
+			all[v.ID] = f
+		}
+		out.ByArch[a] = count
+	}
+	for id, f := range all {
+		out.Total++
+		if f.fixed {
+			out.Fixable++
+			if f.unfixed {
+				out.PartlyFixable++
+			}
+		}
+		if f.severeUnfixed {
+			out.UnfixedCritHigh++
+		} else if f.severeFixed {
+			out.FixableCritHigh++
+		}
+		if slices.Contains(kev, id) {
+			out.KnownExploited = append(out.KnownExploited, id)
+		}
+	}
+	slices.Sort(out.KnownExploited)
+	if len(archs) == 1 {
+		out.ByArch = nil
+	}
+	return out
+}
+
+func clamp(v float64) float64         { return max(0, min(1, v)) }
 func days(from, to time.Time) float64 { return math.Floor(to.Sub(from).Hours() / 24) }
 func round(v float64) float64         { return math.Round(v*10) / 10 }
 
@@ -576,6 +614,9 @@ func summary(pick model.Scored, archs []string, kevRead bool) string {
 		out += "No update fixes any of them yet."
 	} else {
 		out += fmt.Sprintf("%d can be fixed by an update, including %d critical or high.", v.Fixable, v.FixableCritHigh)
+	}
+	if v.PartlyFixable > 0 {
+		out += fmt.Sprintf(" For %d of those, only some processor types have the fix.", v.PartlyFixable)
 	}
 	if v.UnfixedCritHigh > 0 {
 		out += fmt.Sprintf(" %d critical or high have no fix yet.", v.UnfixedCritHigh)
@@ -786,6 +827,11 @@ func warnings(kept []model.Scored, mixed bool, r model.Request) []string {
 	if len(pick.Vulns.KnownExploited) > 0 {
 		out = append(out, "The pick contains a known-exploited vulnerability with no fix yet: "+strings.Join(pick.Vulns.KnownExploited, ", ")+".")
 	}
+	for _, i := range kept[1:] {
+		if len(i.Vulns.KnownExploited) > 0 {
+			out = append(out, i.Image+" was compared but is not a safe fallback. It contains a known-exploited vulnerability with no fix yet: "+strings.Join(i.Vulns.KnownExploited, ", ")+".")
+		}
+	}
 	return out
 }
 
@@ -794,8 +840,14 @@ func nextSteps(res model.Result) []string {
 		"Use this exact line in the Dockerfile: FROM " + res.Pick.Pinned,
 		"Build the application and run its tests on this image.",
 	}
-	if len(res.RunnersUp) > 0 {
-		out = append(out, "If the build or tests fail because of the image, try the next one: "+res.RunnersUp[0].Pinned)
+	others := slices.Concat(res.RunnersUp, res.OtherCompared)
+	if len(others) == 0 {
+		return out
 	}
-	return out
+	for _, i := range others {
+		if len(i.Vulns.KnownExploited) == 0 {
+			return append(out, "If the build or tests fail because of the image, try the next one: "+i.Pinned)
+		}
+	}
+	return append(out, "If the build or tests fail because of the image, ask the user what to do. Every other image that was compared contains a vulnerability that is being used in attacks and has no fix yet.")
 }

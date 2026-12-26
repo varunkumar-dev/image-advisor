@@ -410,14 +410,20 @@ func rating(r record, m match, pkgs []model.Package) string {
 }
 
 // get reads one record. Records are saved per modification date, so a changed
-// one is read again. The number in the key goes up when the fields that are kept
-// change.
+// one is read again. The number in the key goes up when the fields that are kept,
+// or the checks before saving, change.
 func (c *Client) get(ctx context.Context, id, modified string, ttl time.Duration, r *record) (cache.Info, error) {
-	b, info, err := c.Cache.Get(ctx, "osv/record/3/"+id+"@"+modified, ttl, func(ctx context.Context) ([]byte, error) {
+	b, info, err := c.Cache.Get(ctx, "osv/record/4/"+id+"@"+modified, ttl, func(ctx context.Context) ([]byte, error) {
 		var full record
 		err := c.do(ctx, http.MethodGet, "/v1/vulns/"+url.PathEscape(id), nil, &full)
-		if err != nil && !(ttl == upstreamTTL && errors.Is(err, errNotFound)) { // many CVEs have no record of their own
+		switch {
+		case ttl == upstreamTTL && errors.Is(err, errNotFound): // many CVEs have no record of their own
+		case err != nil:
 			return nil, err
+		case full.ID != id:
+			return nil, fmt.Errorf("osv: asked for %s but got %q", id, full.ID)
+		case ttl != upstreamTTL && full.Withdrawn == "" && len(full.Affected) == 0:
+			return nil, fmt.Errorf("osv: the record of %s does not say what it affects", id)
 		}
 		return json.Marshal(full) // only the fields used here
 	})
@@ -434,8 +440,9 @@ type span struct {
 	fixed      bool
 }
 
-// hasFix reports whether a later version has the fix for the installed one. A
-// vulnerability can come back after it was fixed, so an old fix does not count.
+// hasFix reports whether a later version than the installed one has the fix. A
+// vulnerability can come back after it was fixed, and OSV can list a version as
+// affected that is newer than every fix it knows, so an old fix does not count.
 func hasFix(r record, p model.Package) bool {
 	if strings.HasPrefix(p.Ecosystem, paid) {
 		return false
@@ -451,14 +458,10 @@ func hasFix(r record, p model.Package) bool {
 			}
 		}
 	}
-	fixed := func(s span) bool { return s.fixed }
-	if len(spans) == 0 || !slices.ContainsFunc(spans, fixed) {
+	if !slices.ContainsFunc(spans, func(s span) bool { return s.fixed }) {
 		return false
 	}
-	if !slices.ContainsFunc(spans, func(s span) bool { return !fixed(s) }) {
-		return true
-	}
-	in := false
+	later := false
 	for _, s := range spans {
 		from, ok1 := compare(s.start, p.Version, p.Ecosystem)
 		to, ok2 := 1, true
@@ -469,14 +472,13 @@ func hasFix(r record, p model.Package) bool {
 			// Not knowing must not make the image look better.
 			return true
 		}
-		if from <= 0 && (to > 0 || to == 0 && !s.fixed) {
-			if !s.fixed {
-				return false
-			}
-			in = true
+		if s.fixed {
+			later = later || to > 0
+		} else if from <= 0 && to >= 0 {
+			return false
 		}
 	}
-	return in
+	return later
 }
 
 // spansOf turns the events of a range into spans. OSV does not promise an order.

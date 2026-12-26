@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -192,6 +193,7 @@ func (c *Client) kev(ctx context.Context, url string) ([]string, error) {
 	}
 	defer body.Close()
 	var in struct {
+		Count           *int `json:"count"`
 		Vulnerabilities []struct {
 			ID string `json:"cveID"`
 		} `json:"vulnerabilities"`
@@ -202,12 +204,22 @@ func (c *Client) kev(ctx context.Context, url string) ([]string, error) {
 	if len(in.Vulnerabilities) == 0 {
 		return nil, errors.New("cisa: the list is empty")
 	}
+	if in.Count != nil && *in.Count != len(in.Vulnerabilities) {
+		return nil, fmt.Errorf("cisa: the list has %d entries but says it has %d", len(in.Vulnerabilities), *in.Count)
+	}
 	out := make([]string, 0, len(in.Vulnerabilities))
 	for _, v := range in.Vulnerabilities {
-		out = append(out, v.ID)
+		id := strings.TrimSpace(v.ID)
+		if !cveID.MatchString(id) {
+			// An entry that cannot be matched could be about any image.
+			return nil, fmt.Errorf("cisa: %q is not a CVE number", v.ID)
+		}
+		out = append(out, id)
 	}
 	return out, nil
 }
+
+var cveID = regexp.MustCompile(`^CVE-\d{4}-\d+$`)
 
 // Digest returns the digest a tag points to now. It uses a HEAD request, which
 // does not count towards Docker Hub's download limit.
@@ -235,7 +247,7 @@ type Contents struct {
 // so it is looked up once. The number in the key goes up when sbom.Parse changes,
 // so that lists read the old way are not used.
 func (c *Client) Contents(ctx context.Context, repo, digest, arch string) (Contents, error) {
-	p, _, err := saved(ctx, c.Cache, "contents/2/"+repo+"@"+digest+"/"+arch, cache.Forever, func(ctx context.Context) (Contents, error) {
+	p, _, err := saved(ctx, c.Cache, "contents/3/"+repo+"@"+digest+"/"+arch, cache.Forever, func(ctx context.Context) (Contents, error) {
 		var p Contents
 		var err error
 		for _, m := range c.Mirrors {
