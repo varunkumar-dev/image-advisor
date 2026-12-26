@@ -54,7 +54,7 @@ func rejected(res model.Result, image string) string {
 	return ""
 }
 
-// The numbers are the worked example in the design doc.
+// The scores for the image data saved in testdata on 24 December 2026.
 func TestWorkedExample(t *testing.T) {
 	s := load(t)
 	order := func(res model.Result) string {
