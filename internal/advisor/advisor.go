@@ -22,7 +22,7 @@ import (
 const (
 	refuseAge  = 7 * 24 * time.Hour
 	maxLookups = 12 // images looked inside for one request
-	maxOthers  = 2  // builds on another distribution release tried in place of one image
+	maxOthers  = 2  // builds on other distribution releases tried at a time in place of one image
 )
 
 // Source is what the advisor asks the network for.
@@ -267,28 +267,50 @@ func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Req
 	results := a.look(ctx, todo, r.Arch, support, asOf, ev, 0, report)
 	settle(todo, results)
 
-	// Another distribution release can fit where the usual one does not.
-	var others []model.Image
-	left := 0
+	// Another distribution release can fit where the usual one does not, or be
+	// free of a vulnerability that is being used in attacks. An image with one of
+	// those is only a last resort, so the search goes on until there is a better
+	// one, or until too many have been looked at.
+	fits := func(i model.Image) bool { return engine.Fits(i, *s, r, asOf) }
+	good := func(i model.Image) bool { return fits(i) && !engine.Attacked(i, *s, r) }
+	found := slices.ContainsFunc(s.Images, good)
+	untried := make([][]model.Image, len(todo))
 	for n, img := range todo {
-		if o := results[n]; ctx.Err() != nil || (o.err == nil && o.problem == "" && engine.Fits(img, *s, r, asOf)) {
+		ok := results[n].err == nil && results[n].problem == "" && fits(img)
+		if found && (ok || ctx.Err() != nil) {
 			continue
 		}
-		fits := engine.Alternatives(*s, img, r, asOf)
-		take := min(len(fits), maxOthers, maxLookups-len(todo)-len(others))
-		others = append(others, fits[:take]...)
-		left += len(fits) - take
-		skipped = append(skipped, fits[take:]...)
+		untried[n] = engine.Alternatives(*s, img, r, asOf)
 	}
-	if len(others) > 0 {
+	looked := len(todo)
+	for first := true; ctx.Err() == nil && (first || !found); first = false {
+		var others []model.Image
+		for n, u := range untried {
+			take := min(len(u), maxOthers, maxLookups-looked-len(others))
+			others, untried[n] = append(others, u[:take]...), u[take:]
+		}
+		if len(others) == 0 {
+			break
+		}
 		s.Images = append(s.Images, others...)
-		settle(others, a.look(ctx, others, r.Arch, support, asOf, ev, len(todo), report))
+		settle(others, a.look(ctx, others, r.Arch, support, asOf, ev, looked, report))
+		looked += len(others)
+		found = slices.ContainsFunc(s.Images, good)
 	}
-	if left > 0 {
-		notes = append(notes, fmt.Sprintf("%d more builds on other distribution releases might fit, but were not compared.", left))
+	if left := slices.Concat(untried...); len(left) > 0 {
+		skipped = append(skipped, left...)
+		might := "might fit"
+		if !found && slices.ContainsFunc(s.Images, fits) {
+			might = "might fit without a vulnerability that is being used in attacks"
+		}
+		were := "builds on other distribution releases " + might + ", but were"
+		if len(left) == 1 {
+			were = "build on another distribution release " + might + ", but was"
+		}
+		notes = append(notes, fmt.Sprintf("%d more %s not compared.", len(left), were))
 	}
 	if failed > 0 {
-		notes = append(notes, fmt.Sprintf("%d of %d images could not be looked up and were left out; see rejected.", failed, len(todo)+len(others)))
+		notes = append(notes, fmt.Sprintf("%d of %d images could not be looked up and were left out; see rejected.", failed, looked))
 	}
 	return notes, skipped
 }
@@ -377,7 +399,7 @@ func (a *Advisor) fill(ctx context.Context, img *model.Image, archs []string, su
 	}
 	wg.Wait()
 
-	var systems, versions, libcs []string
+	var systems, versions, libcs, eols []string
 	img.HasShell, img.OSEnded = true, false
 	for n, p := range img.Platforms {
 		if !slices.Contains(archs, p.Arch) {
@@ -402,12 +424,11 @@ func (a *Advisor) fill(ctx context.Context, img *model.Image, archs []string, su
 		systems, versions, libcs = append(systems, c.OS), append(versions, c.OSVersion), append(libcs, c.Libc)
 		img.HasShell = img.HasShell && c.HasShell
 		line := official.Line(c.OSVersion, support[distributions[c.OS]])
-		if line.EOL != "" && (img.OSEOL == "" || line.EOL < img.OSEOL) {
-			img.OSEOL = line.EOL
-		}
+		eols = append(eols, line.EOL)
 		img.OSEnded = img.OSEnded || line.Over(asOf.Format("2006-01-02"))
 	}
 	img.OS, img.OSVersion, img.Libc = each(systems), each(versions), each(libcs)
+	img.OSEOL = slices.Min(eols) // an unknown date is empty, and stays
 	return "", nil
 }
 
