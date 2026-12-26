@@ -29,7 +29,9 @@ It's an early version. It covers the current [Docker Official Images](https://hu
 
 ## Install
 
-You don't need Go or anything else installed. Get the file for your computer from the [latest release](https://github.com/varunkumar-dev/image-advisor/releases/latest):
+You don't need Go or anything else installed. There are three steps: download, check and unpack.
+
+**1. Download** the file for your computer from the [latest release](https://github.com/varunkumar-dev/image-advisor/releases/latest):
 
 | Computer | File |
 | --- | --- |
@@ -38,7 +40,29 @@ You don't need Go or anything else installed. Get the file for your computer fro
 | Linux | `image-advisor_linux_amd64.tar.gz` or `image-advisor_linux_arm64.tar.gz` |
 | Windows | `image-advisor_windows_amd64.zip` or `image-advisor_windows_arm64.zip` |
 
-On a Mac or Linux, unpack it into a folder for programs. Change the file name to match yours:
+The examples below use the file for a Mac with Apple silicon. Change the name to match yours.
+
+**2. Check it** before you open it. These commands print the file's SHA-256. On a Mac:
+
+```bash
+shasum -a 256 ~/Downloads/image-advisor_darwin_arm64.tar.gz
+```
+
+On Linux:
+
+```bash
+sha256sum ~/Downloads/image-advisor_linux_amd64.tar.gz
+```
+
+On Windows, in PowerShell:
+
+```powershell
+Get-FileHash -Algorithm SHA256 $HOME\Downloads\image-advisor_windows_amd64.zip
+```
+
+Compare it with the line for your file in `checksums.txt` on the release page. Capital letters don't matter. **If it's different, stop and delete the file.** If it's the same, you have the file that is on the release page. The check can't tell you who put it there.
+
+**3. Unpack it.** On a Mac or Linux, put it in a folder for programs:
 
 ```bash
 mkdir -p ~/.local/bin
@@ -48,22 +72,18 @@ mkdir -p ~/.local/bin
 tar -xzf ~/Downloads/image-advisor_darwin_arm64.tar.gz -C ~/.local/bin image-advisor
 ```
 
-```bash
-~/.local/bin/image-advisor version
-```
-
 On Windows, unzip the file and put `image-advisor.exe` in any folder you like.
 
-First check that the download is the one we published. This prints its SHA-256, which should be the same as in `checksums.txt` on the release page (on Linux, use `sha256sum`):
-
-```bash
-shasum -a 256 ~/Downloads/image-advisor_darwin_arm64.tar.gz
-```
-
-The Mac and Windows programs aren't signed yet, so your computer may warn you or refuse to run them. If the check above was right, this allows it on a Mac:
+The Mac and Windows programs aren't signed yet, so your computer may warn you or refuse to run them. On a Mac, this allows it:
 
 ```bash
 xattr -d com.apple.quarantine ~/.local/bin/image-advisor
+```
+
+Then see if it runs. It should print the version you downloaded:
+
+```bash
+~/.local/bin/image-advisor version
 ```
 
 We run the Linux program for `amd64` before each release. The others are built and checked the same way, but not run. The program is about 85 MB unpacked, because the tool that reads image contents is built in. The licences of the code it contains are in `THIRD_PARTY_LICENSES.txt`, next to it in the download.
@@ -209,7 +229,7 @@ Docker publishes a list of contents with about three quarters of the images. For
 
 **Speed.** The first answer for a common image usually takes 5 to 30 seconds, depending on your connection, and repeats take under a second. AI apps that support progress messages can show how many images have been checked. A large image without a published list can take half a minute or more. If one isn't ready after 50 seconds, the AI app gets an answer without it. Reading continues in the background, so ask again a little later. The command line waits up to 5 minutes.
 
-**Saved answers.** They live in your user cache folder, or in the folder set in `IMAGE_ADVISOR_CACHE`, inside a folder named `image-advisor-v1`. Saved answers over 30 days old are deleted. Other files are never touched. Each one records when it was fetched, so copying the folder doesn't make it look newer. The tool trusts what is in there, so don't share the folder with anyone, or any build job, that you wouldn't trust to choose the image.
+**Saved answers.** They live in your user cache folder, or in the folder set in `IMAGE_ADVISOR_CACHE`, inside a folder named `image-advisor-v1`. Each one records when it was fetched, so copying the folder doesn't make it look newer. Answers over 30 days old are never used, and are deleted the next time the program starts. Damaged ones are fetched again. Other files are never touched. The tool trusts what is in there, so don't share the folder with anyone, or any build job, that you wouldn't trust to choose the image.
 
 **When a source is down.** It tries again twice, unless the source asks for a longer wait than five seconds. If that fails, you get its last saved answer, with a warning that says how old it is. After 7 days the tool refuses to answer unless you use `--offline`. If nothing was saved, it leaves out the images it couldn't check and lists them with the reason, or tells you it can't answer. That includes an image with only some of its vulnerability details missing, because it would look safer than it is. CISA's list has a second source, its copy on GitHub. The copy is also used when the first list is damaged, such as one with fewer entries than it says it has. Without either, there is no recommendation.
 

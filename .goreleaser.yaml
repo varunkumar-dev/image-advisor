@@ -27,10 +27,8 @@ archives:
 checksum:
   name_template: checksums.txt
 
+# The release workflow makes the draft release itself, after checking the files.
 changelog:
-  use: github-native
-
-# Nobody can download a draft until a person publishes it on GitHub.
+  disable: true
 release:
-  draft: true
-  prerelease: auto
+  disable: true

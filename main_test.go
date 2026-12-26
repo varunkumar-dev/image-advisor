@@ -93,8 +93,9 @@ func TestCLIErrors(t *testing.T) {
 }
 
 // Finish line: the MCP server returns a pinned image when called by a test
-// client. It runs the real program over stdio, as an AI app would.
-func TestMCPServerOverStdio(t *testing.T) {
+// client. It runs the real program over stdio, as an AI app would, after checking
+// the command line's exit codes.
+func TestRealProgram(t *testing.T) {
 	seed(t)
 	// .github/check-downloads.sh sets this to the program from a download.
 	bin := os.Getenv("IMAGE_ADVISOR_PROGRAM")
@@ -102,6 +103,14 @@ func TestMCPServerOverStdio(t *testing.T) {
 		bin = filepath.Join(t.TempDir(), "image-advisor")
 		if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
 			t.Fatalf("%v %s", err, out)
+		}
+	}
+	for args, want := range map[string]int{"": 0, "--version=3.8": 2, "--os=fedora": 3, "--nope": 1} {
+		c := exec.Command(bin, append([]string{"recommend", "--family=python", "--offline", "--json"}, strings.Fields(args)...)...)
+		out, _ := c.Output()
+		var r model.Result
+		if got := c.ProcessState.ExitCode(); got != want || want != 1 && (json.Unmarshal(out, &r) != nil || (r.Pick != nil) != (want == 0)) {
+			t.Errorf("%q: exit code %d, want %d\n%s", args, got, want, out)
 		}
 	}
 	ctx := context.Background()

@@ -1,5 +1,5 @@
-# Builds the downloads without publishing them, when something changes that they
-# depend on. This way a release does not fail, or go wrong, for the first time
+# Builds the downloads without publishing them, when something changes that goes
+# into them or checks them. This way a release does not fail, or go wrong, for the first time
 # after its tag has been pushed.
 name: Downloads
 
@@ -10,9 +10,13 @@ on:
       - .github/check-downloads.sh
       - .github/workflows/downloads.yml
       - .github/workflows/release.yml
-      - internal/licences/**
       - go.mod
       - go.sum
+      - "**.go"
+      - "!**_test.go"
+      - main_test.go # runs the program from a download
+      - README.md
+      - LICENSE
 
 permissions:
   contents: read
@@ -34,6 +38,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false # with what the tests save there, the disk gets full
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: v2.20.7
