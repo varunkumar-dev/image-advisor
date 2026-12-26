@@ -210,16 +210,18 @@ func (c *Client) matches(ctx context.Context, pkgs []model.Package) (map[string]
 	return out, nil
 }
 
+type score struct {
+	Type  string `json:"type"`
+	Score string `json:"score"`
+}
+
 type record struct {
 	ID        string   `json:"id"`
 	Withdrawn string   `json:"withdrawn"`
 	Aliases   []string `json:"aliases"`
 	Upstream  []string `json:"upstream"`
-	Severity  []struct {
-		Type  string `json:"type"`
-		Score string `json:"score"`
-	} `json:"severity"`
-	DB struct {
+	Severity  []score  `json:"severity"`
+	DB        struct {
 		Severity any `json:"severity"`
 	} `json:"database_specific"`
 	Affected []struct {
@@ -227,6 +229,14 @@ type record struct {
 		More    struct {
 			Urgency any `json:"urgency"` // Debian's own rating
 		} `json:"ecosystem_specific"`
+		DB struct {
+			CVEs struct {
+				CVEs []struct {
+					ID       string  `json:"id"`
+					Severity []score `json:"severity"`
+				} `json:"cves"`
+			} `json:"cves_map"`
+		} `json:"database_specific"`
 		Ranges []struct {
 			Events []map[string]string `json:"events"`
 		} `json:"ranges"`
@@ -306,6 +316,9 @@ func (c *Client) vulns(ctx context.Context, id string, m match, pkgs []model.Pac
 	for _, n := range m.Packages {
 		fixable = fixable && hasFix(r, pkgs[n])
 	}
+	if out, ok := noticeVulns(r, m, pkgs, fixable); ok {
+		return out, nil
+	}
 	own := rating(r, m, pkgs)
 	if own == "" {
 		own = severity(r)
@@ -328,8 +341,34 @@ func (c *Client) vulns(ctx context.Context, id string, m match, pkgs []model.Pac
 	return out, nil
 }
 
-// Advisories that fix bugs or add features, not vulnerabilities.
-var bugfix = regexp.MustCompile(`^(AL|RL)(BA|EA)-`)
+// noticeVulns reads the CVEs that an Ubuntu security notice gives for the matched
+// packages, with Ubuntu's own rating. One notice covers several releases, and the
+// record as a whole also lists CVEs that only affect the others. ok is false for
+// records of other kinds and for notices without such lists.
+func noticeVulns(r record, m match, pkgs []model.Package, fixable bool) (out []model.Vuln, ok bool) {
+	if !strings.HasPrefix(r.ID, "USN-") {
+		return nil, false
+	}
+	for _, a := range r.Affected {
+		ok = ok || len(a.DB.CVEs.CVEs) > 0
+		if !slices.ContainsFunc(m.Packages, func(n int) bool { return a.Package == (pkg{pkgs[n].Name, pkgs[n].Ecosystem}) }) {
+			continue
+		}
+		for _, c := range a.DB.CVEs.CVEs {
+			one := record{Severity: c.Severity}
+			v := model.Vuln{ID: c.ID, Severity: rating(one, m, pkgs), Fixable: fixable}
+			if v.Severity == "" {
+				v.Severity = severity(one)
+			}
+			out = append(out, v)
+		}
+	}
+	return out, ok
+}
+
+// Advisories that fix bugs or add features when they name no CVE. Ubuntu also
+// sends notices for new certificates and for updates that broke something.
+var bugfix = regexp.MustCompile(`^((AL|RL)(BA|EA)|USN)-`)
 
 // rating is the distribution's own severity, which takes into account how it
 // builds the package, or "" when it gives none.
@@ -361,9 +400,10 @@ func rating(r record, m match, pkgs []model.Package) string {
 }
 
 // get reads one record. Records are saved per modification date, so a changed
-// one is read again.
+// one is read again. The number in the key goes up when the fields that are kept
+// change.
 func (c *Client) get(ctx context.Context, id, modified string, ttl time.Duration, r *record) error {
-	b, _, err := c.Cache.Get(ctx, "osv/record/"+id+"@"+modified, ttl, func(ctx context.Context) ([]byte, error) {
+	b, _, err := c.Cache.Get(ctx, "osv/record/2/"+id+"@"+modified, ttl, func(ctx context.Context) ([]byte, error) {
 		var full record
 		if err := c.do(ctx, http.MethodGet, "/v1/vulns/"+url.PathEscape(id), nil, &full); err != nil {
 			return nil, err

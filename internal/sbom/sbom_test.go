@@ -54,6 +54,10 @@ func TestParse(t *testing.T) {
 		{"Ubuntu, with paid updates", []string{"pkg:deb/ubuntu/bash@5.2.21-2ubuntu4?os_name=ubuntu&os_version=24.04"},
 			Contents{OS: "ubuntu", OSVersion: "24.04", Libc: "glibc", HasShell: true, Packages: []model.Package{
 				{Ecosystem: "Ubuntu:24.04:LTS", Name: "bash", Version: "5.2.21-2ubuntu4"}, {Ecosystem: "Ubuntu:Pro:24.04:LTS", Name: "bash", Version: "5.2.21-2ubuntu4"}}}},
+		{"Ubuntu's coreutils wrapper", []string{
+			"pkg:deb/ubuntu/coreutils@9.5-1ubuntu2%2B0.0.0~ubuntu25?os_name=ubuntu&os_version=26.10",
+			"pkg:deb/ubuntu/coreutils@9.7-3ubuntu2.1?os_name=ubuntu&os_version=26.10"},
+			Contents{OS: "ubuntu", OSVersion: "26.10", Libc: "glibc", Packages: []model.Package{{Ecosystem: "Ubuntu:26.10", Name: "coreutils", Version: "9.7-3ubuntu2.1"}}}},
 		{"Go program without a distribution", []string{"pkg:golang/stdlib@v1.27.1", "pkg:golang/github.com/cespare/xxhash@v2.3.0#v2", "pkg:oci/x@sha256:1"},
 			Contents{OS: "scratch", Libc: "none", Packages: []model.Package{{Ecosystem: "Go", Name: "github.com/cespare/xxhash/v2", Version: "2.3.0"}, {Ecosystem: "Go", Name: "stdlib", Version: "1.27.1"}}}},
 	} {
