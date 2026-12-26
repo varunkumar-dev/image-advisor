@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/varunkumar-dev/image-advisor/internal/cache"
@@ -167,6 +168,48 @@ func TestRecordKinds(t *testing.T) {
 		{ID: "CVE-2026-4000", Severity: "LOW"},    // Debian calls it unimportant
 		{ID: "CVE-2026-5000", Severity: "CRITICAL"},
 	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("%v\n got %+v\nwant %+v", err, got, want)
+	}
+}
+
+func TestUbuntuNotices(t *testing.T) {
+	affected := func(release, cves string) string {
+		return fmt.Sprintf(`{"package":{"name":"perl","ecosystem":"Ubuntu:%s"},"ranges":[{"events":[{"introduced":"0"},{"fixed":"2"}]}],"database_specific":{"cves_map":{"cves":[%s]}}}`, release, cves)
+	}
+	critical := `{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}`
+	cve := func(id string) string {
+		return fmt.Sprintf(`{"id":%q,"severity":[%s,{"type":"Ubuntu","score":"medium"}]}`, id, critical)
+	}
+	recs := map[string]string{
+		// CVE-2026-2000 is only in the other release.
+		"USN-1-1":              `{"id":"USN-1-1","upstream":["CVE-2026-1000","CVE-2026-2000","UBUNTU-CVE-2026-1000"],"affected":[` + affected("22.04:LTS", cve("CVE-2026-1000")+","+cve("CVE-2026-2000")) + "," + affected("26.04:LTS", cve("CVE-2026-1000")) + `]}`,
+		"UBUNTU-CVE-2026-1000": `{"id":"UBUNTU-CVE-2026-1000","severity":[` + critical + `,{"type":"Ubuntu","score":"medium"}],"affected":[` + affected("26.04:LTS", "") + `]}`,
+		// None of its CVEs are in this release.
+		"USN-2-1": `{"id":"USN-2-1","upstream":["CVE-2026-3000"],"affected":[` + affected("22.04:LTS", cve("CVE-2026-3000")) + "," + affected("26.04:LTS", "") + `]}`,
+		// Without lists per release, every CVE counts.
+		"USN-3-1": `{"id":"USN-3-1","upstream":["CVE-2026-4000"],"affected":[` + affected("26.04:LTS", "") + `]}`,
+		// A repair of an earlier update.
+		"USN-1-2": `{"id":"USN-1-2","affected":[` + affected("26.04:LTS", "") + `]}`,
+		// The severity in general, which must not replace Ubuntu's.
+		"CVE-2026-1000": `{"id":"CVE-2026-1000","severity":[` + critical + `]}`,
+		"CVE-2026-4000": `{"id":"CVE-2026-4000"}`,
+	}
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		if b, ok := recs[r.URL.Path[len("/v1/vulns/"):]]; ok {
+			fmt.Fprint(w, b)
+			return
+		}
+		http.NotFound(w, r)
+	})
+	in := map[string]match{}
+	for id := range recs {
+		if !strings.HasPrefix(id, "CVE-") {
+			in[id] = match{Packages: []int{0}}
+		}
+	}
+	got, err := c.details(context.Background(), in, []model.Package{{Ecosystem: "Ubuntu:26.04:LTS", Name: "perl", Version: "1"}})
+	want := []model.Vuln{{ID: "CVE-2026-1000", Severity: "MEDIUM", Fixable: true}, {ID: "CVE-2026-4000", Severity: "UNKNOWN", Fixable: true}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("%v\n got %+v\nwant %+v", err, got, want)
 	}
