@@ -10,8 +10,8 @@ fail() { echo "check-downloads: $*" >&2; exit 1; }
 files=$(printf 'image-advisor_%s\n' {darwin,linux}_{amd64,arm64}.tar.gz windows_{amd64,arm64}.zip)
 [ "$(awk '{ print $2 }' dist/checksums.txt | LC_ALL=C sort)" = "$files" ] || fail "checksums.txt does not list exactly the six downloads"
 version=$(jq -r .version dist/metadata.json)
-# In a release, the version has to be the tag's.
-[ "${GITHUB_REF_TYPE-}" != tag ] || [ "v$version" = "$GITHUB_REF_NAME" ] || fail "built version $version for the tag $GITHUB_REF_NAME"
+# A release sets VERSION to the version that was asked for.
+[ -z "${VERSION-}" ] || [ "v$version" = "$VERSION" ] || fail "built version $version instead of $VERSION"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

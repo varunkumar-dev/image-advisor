@@ -126,7 +126,7 @@ Then ask for what you need, such as "write a Dockerfile for this project". The m
 
 Very little. There's only one tool, and its description and options are about 2,800 characters, or under 1,000 tokens by our estimate. Some apps also load the description of the answer's format, which adds about 6,500 characters.
 
-A typical answer is another 2,300 to 3,200 characters, also around 1,000 tokens. It gives vulnerability counts, not the full list, and names only the ones being used in attacks. So `python:3.13`, with hundreds of vulnerabilities, takes no more room than a clean image.
+A typical answer is another 2,300 to 3,200 characters, also around 1,000 tokens. One for two processor types is about 4,000 characters. It gives vulnerability counts, not the full list, and names only the ones being used in attacks. So `python:3.13`, with hundreds of vulnerabilities, takes no more room than a clean image.
 
 ## Use it from the command line
 
@@ -225,7 +225,7 @@ There's no saved scan and no list of images to maintain. Each request asks these
 | Are any being used in attacks? | [CISA](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | 1 hour |
 | How long is it supported? | [endoflife.date](https://endoflife.date) | 6 hours |
 
-Docker publishes a list of contents with about three quarters of the images. For the rest, the tool downloads the image and makes the list itself with [Syft](https://github.com/anchore/syft). It only reads the files and never runs the image.
+Docker publishes a list of contents with about three quarters of the images. For the rest, or if the list says that it's for a different image, the tool downloads the image and makes the list itself with [Syft](https://github.com/anchore/syft). It only reads the files and never runs the image.
 
 **Speed.** The first answer for a common image usually takes 5 to 30 seconds, depending on your connection, and repeats take under a second. AI apps that support progress messages can show how many images have been checked. A large image without a published list can take half a minute or more. If one isn't ready after 50 seconds, the AI app gets an answer without it. Reading continues in the background, so ask again a little later. The command line waits up to 5 minutes.
 
@@ -260,15 +260,14 @@ go test ./...
 
 They use stand-ins for the public sources, so they don't need those to be online.
 
-GitHub runs them, along with `go vet ./...`, on every pull request.
+GitHub runs them, along with `go vet ./...`, on every pull request. If the change goes into the downloads, it also builds and checks all six.
 
 ## Publish a release
 
-Push a version tag, such as `v0.1.0`. GitHub then runs the tests, builds the downloads and puts them in a [draft release](https://github.com/varunkumar-dev/image-advisor/releases). Nobody else can see the draft until you publish it.
+1. Open the [Release workflow](https://github.com/varunkumar-dev/image-advisor/actions/workflows/release.yml), choose **Run workflow**, and enter the version, such as `v0.1.0`. GitHub tests the newest code on main, builds and checks the downloads, and puts them in a draft.
+2. When the whole run has passed, open the [draft](https://github.com/varunkumar-dev/image-advisor/releases) and publish it. Nobody else can see it before that. Publishing also makes the version tag.
 
-```bash
-git tag v0.1.0 && git push origin v0.1.0
-```
+If a run fails, start it again with the same version. If it left a draft, delete that first.
 
 ## Contribute
 

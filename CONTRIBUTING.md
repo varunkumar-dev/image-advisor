@@ -18,7 +18,7 @@ go vet ./...
 go test ./...
 ```
 
-The tests use stand-ins for the public sources, so they don't need those to be online. GitHub runs both commands on every pull request, with Go's race detector on. If the pull request changes a dependency or how the downloads are made, GitHub also builds and checks the downloads.
+The tests use stand-ins for the public sources, so they don't need those to be online. GitHub runs both commands on every pull request, with Go's race detector on. If the change goes into the downloads, such as Go code or the README, GitHub also builds and checks all six. That takes about 20 minutes.
 
 | Folder | What it does |
 | --- | --- |
