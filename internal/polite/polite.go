@@ -13,11 +13,12 @@ import (
 
 const (
 	tries    = 3
-	perHost  = 40 // for the whole program, including lookups nobody waits for any more
+	perHost  = 40 // over all requests through one Transport, including lookups nobody waits for any more
 	maxPause = 5 * time.Second
 )
 
-// Transport limits and repeats the requests that it passes on to Base.
+// Transport limits and repeats the requests that it passes on to Base. Reading
+// image contents from a registry does not go through it.
 type Transport struct {
 	Base  http.RoundTripper
 	Pause time.Duration // before the second try; it doubles after that
@@ -69,18 +70,34 @@ func (t *Transport) RoundTrip(r *http.Request) (*http.Response, error) {
 		pause := t.Pause << (try - 1)
 		pause += rand.N(pause/2 + 1)
 		if err == nil {
-			if s, bad := strconv.Atoi(resp.Header.Get("Retry-After")); bad == nil {
-				pause = max(pause, time.Duration(s)*time.Second)
+			pause = max(pause, retryAfter(resp.Header.Get("Retry-After"), time.Now()))
+			// Asking sooner than told would only make things worse, so a long wait
+			// is left to whoever asked. Saved data may do instead.
+			end, limited := r.Context().Deadline()
+			if pause > maxPause || limited && time.Until(end) < pause {
+				resp.Body = &body{ReadCloser: resp.Body, done: sync.OnceFunc(func() { <-slots })}
+				return resp, nil
 			}
 			resp.Body.Close()
 		}
 		<-slots
 		select {
-		case <-time.After(min(pause, maxPause)):
+		case <-time.After(pause):
 		case <-r.Context().Done():
 			return nil, r.Context().Err()
 		}
 	}
+}
+
+// retryAfter reads a wait in seconds or until a date. It is 0 when there is none.
+func retryAfter(header string, now time.Time) time.Duration {
+	if s, err := strconv.ParseInt(header, 10, 32); err == nil {
+		return time.Duration(s) * time.Second
+	}
+	if at, err := http.ParseTime(header); err == nil {
+		return at.Sub(now)
+	}
+	return 0
 }
 
 func busy(status int) bool { return status == http.StatusTooManyRequests || status >= 500 }

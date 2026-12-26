@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/varunkumar-dev/image-advisor/internal/model"
+	"github.com/varunkumar-dev/image-advisor/internal/official"
 )
 
 var asOf = time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
@@ -154,7 +155,7 @@ func TestFilters(t *testing.T) {
 		{"no shell", func(i *model.Image) { i.HasShell = false }, model.Request{NeedsShell: "yes"}, "shell"},
 		{"exploited with fix", kev(true), model.Request{}, "known-exploited"},
 		{"exploited without fix", kev(false), model.Request{}, ""},
-		{"patch version matches line", nil, model.Request{Version: "3.13.2"}, ""},
+		{"exact version", func(i *model.Image) { i.Patch = "3.13.2" }, model.Request{Version: "3.13.2"}, ""},
 		{"fits", nil, model.Request{MaxSizeMB: 40}, ""},
 	}
 	for _, c := range cases {
@@ -211,7 +212,7 @@ func TestSummary(t *testing.T) {
 	}
 	counts := "python:x has 2 known vulnerabilities. 1 can be fixed by an update, including 1 critical or high."
 	for got, want := range map[string]string{
-		with(nil, []string{}):          "python:x has no known vulnerabilities.",
+		with(nil, []string{}):          "No known vulnerabilities were found in the software listed for python:x (amd64).",
 		with(vulns, []string{}):        counts + " None are known to be used in attacks.",
 		with(vulns, []string{"CVE-2"}): counts + " Known to be used in attacks: CVE-2.",
 		with(vulns, nil):               counts + " Whether any are being used in attacks could not be checked.",
@@ -479,9 +480,12 @@ func TestExactVersion(t *testing.T) {
 			t.Errorf("%s: %+v", v, res)
 		}
 	}
-	// Some images do not say which patch they hold.
-	if res := run(t, patch(""), model.Request{Version: "3.13.2"}); res.Pick == nil || !strings.Contains(strings.Join(res.Warnings, " "), "check that it holds 3.13.2") {
-		t.Errorf("%+v", res)
+	// Some images do not say which patch they hold, or not exactly enough.
+	for p, v := range map[string]string{"": "3.13.2", "3.13.2": "3.13.2.1"} {
+		res := run(t, patch(p), model.Request{Version: v})
+		if res.Pick != nil || rejected(res, "python:3.13") != "cannot-check" || !strings.Contains(res.Message, "do not confirm that they hold "+v+". Ask for version 3.13 ") {
+			t.Errorf("%q: %+v", p, res)
+		}
 	}
 }
 
@@ -494,7 +498,59 @@ func TestExploitedOnEitherPlatformIsShown(t *testing.T) {
 	s := snap(i)
 	s.KEV = []string{"CVE-1", "CVE-2"}
 	res := run(t, s, model.Request{Arch: []string{"amd64", "arm64"}})
-	if got := res.Pick.Vulns; !reflect.DeepEqual(got.KnownExploited, []string{"CVE-1", "CVE-2"}) || got.Total != 2 {
+	if got := res.Pick.Vulns; !reflect.DeepEqual(got.KnownExploited, []string{"CVE-1", "CVE-2"}) || got.Total != 3 || got.ScoredArch != "arm64" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func TestEveryPlatformIsCounted(t *testing.T) {
+	both, only := model.Vuln{ID: "CVE-1", Severity: "LOW", Fixable: true}, model.Vuln{ID: "CVE-2", Severity: "CRITICAL"}
+	for _, odd := range []int{0, 1} {
+		res := run(t, snap(small("x", func(i *model.Image) {
+			i.Platforms = append(i.Platforms, model.Platform{Arch: "arm64", Digest: "sha256:arm64", SizeMB: 40, Created: "2026-12-20"})
+			i.Platforms[odd].Vulns = []model.Vuln{only}
+			i.Platforms[0].Vulns = append(i.Platforms[0].Vulns, both)
+			i.Platforms[1].Vulns = append(i.Platforms[1].Vulns, both)
+		})), model.Request{Arch: []string{"arm64", "amd64"}})
+		v := res.Pick.Vulns
+		if v.VulnCount != (model.VulnCount{Total: 2, Fixable: 1, UnfixedCritHigh: 1}) {
+			t.Errorf("%d: %+v", odd, v)
+		}
+		if a, b := v.ByArch["amd64"].Total, v.ByArch["arm64"].Total; a+b != 3 || (a == 2) != (odd == 0) || v.ScoredArch != "" {
+			t.Errorf("%d: %+v", odd, v)
+		}
+		if !strings.Contains(res.Summary, "has 2 known vulnerabilities. 1 can be fixed by an update, including 0 critical or high. 1 critical or high have no fix yet.") {
+			t.Errorf("%d: %s", odd, res.Summary)
+		}
+	}
+	// With one processor type there is nothing to tell apart.
+	if v := run(t, snap(small("x", nil)), model.Request{}).Pick.Vulns; v.ByArch != nil || v.ScoredArch != "" {
+		t.Errorf("%+v", v)
+	}
+}
+
+func TestAlternativeHasTheProcessorType(t *testing.T) {
+	s := snap()
+	f := s.Families["python"]
+	s.Images, f.Cycles, f.DefaultVariant = official.Select("python", official.Parse(`Tags: 3.13.9, 3.13, latest
+Architectures: amd64
+
+Tags: 3.13.9-bookworm, 3.13-bookworm
+Architectures: amd64, arm64v8
+
+Tags: 3.13.9-bullseye, 3.13-bullseye
+Architectures: amd64, arm64v8
+`), f.Cycles, "2026-12-24")
+	s.Families["python"] = f
+	for arch, want := range map[string]string{"amd64": "3.13", "arm64": "3.13-bookworm"} {
+		r, _ := Normalize(model.Request{Family: "python", Version: "3.13", Arch: []string{arch}})
+		if got := Candidates(s, r, asOf); len(got) != 1 || got[0].Tag != want || len(got[0].Alternatives) == 0 {
+			t.Errorf("%s: %+v", arch, got)
+		}
+	}
+	// An exact version uses the tag that cannot move to the next one.
+	r, _ := Normalize(model.Request{Family: "python", Version: "3.13.9"})
+	if got := ExactTags(s.Images, r)[0]; got.Tag != "3.13.9" || got.Alternatives[0].Tag != "3.13.9-bookworm" {
+		t.Errorf("%+v", got)
 	}
 }

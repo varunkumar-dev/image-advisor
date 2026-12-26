@@ -362,3 +362,34 @@ func (o other) Digest(ctx context.Context, repo, tag string) (string, cache.Info
 	}
 	return o.Client.Digest(ctx, repo, tag)
 }
+
+// agedSeverity makes part of the vulnerability data old.
+type agedSeverity struct {
+	*live.Client
+	at time.Time
+}
+
+func (a agedSeverity) Vulns(ctx context.Context, pkgs []model.Package) ([]model.Vuln, bool, cache.Info, error) {
+	v, ok, i, err := a.Client.Vulns(ctx, pkgs)
+	return v, ok, i.Oldest(cache.Info{At: a.at, Stale: true}), err
+}
+
+func TestOldVulnerabilityDataIsNamedThenRefused(t *testing.T) {
+	c := livetest.New(t).Client(t.TempDir())
+	res, err := advise(agedSeverity{c, now.Add(-3 * 24 * time.Hour)}).Recommend(ctx, model.Request{Family: "python"})
+	if err != nil || !strings.Contains(strings.Join(res.Warnings, "\n"), "OSV could not be reached, so its data from 2026-12-21") || !strings.HasPrefix(res.Freshness.OldestData, "2026-12-21") {
+		t.Fatalf("%v %v", err, res.Warnings)
+	}
+	if _, err := advise(agedSeverity{c, now.Add(-9 * 24 * time.Hour)}).Recommend(ctx, model.Request{Family: "python"}); !errors.Is(err, ErrStale) {
+		t.Fatalf("over 7 days: %v", err)
+	}
+}
+
+func TestOtherBuildsAreTriedAfterAnyRejection(t *testing.T) {
+	c := livetest.New(t).Client(t.TempDir())
+	// Nothing fits this size, so every build that might has to be named.
+	res, err := advise(other{c}).Recommend(ctx, model.Request{Family: "python", MaxSizeMB: 0.01})
+	if err != nil || res.Pick != nil || !strings.HasPrefix(reason(res, "python:3.13-bookworm"), "size: ") {
+		t.Fatalf("%v %+v", err, res)
+	}
+}

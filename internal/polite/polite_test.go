@@ -46,14 +46,14 @@ func TestBusyServiceIsAskedAgain(t *testing.T) {
 
 func TestPauseEndsWithTheRequest(t *testing.T) {
 	h, url := serve(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Retry-After", "60")
+		w.Header().Set("Retry-After", "4")
 		w.WriteHeader(http.StatusTooManyRequests)
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancel)
 	r, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	start := time.Now()
-	if _, err := h.Do(r); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 2*time.Second {
+	if _, err := h.Do(r); !errors.Is(err, context.Canceled) || time.Since(start) > 2*time.Second {
 		t.Fatalf("%v after %v", err, time.Since(start))
 	}
 }
@@ -81,5 +81,30 @@ func TestLimitPerHost(t *testing.T) {
 	wg.Wait()
 	if most.Load() > perHost {
 		t.Fatalf("%d at a time", most.Load())
+	}
+}
+
+func TestLongWaitIsNotCutShort(t *testing.T) {
+	now := time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)
+	for header, want := range map[string]time.Duration{"60": time.Minute, "Sat, 26 Dec 2026 00:01:00 GMT": time.Minute, "": 0, "soon": 0} {
+		if got := retryAfter(header, now); got != want {
+			t.Errorf("%q: %v", header, got)
+		}
+	}
+	for _, header := range []string{"60", time.Now().Add(time.Minute).UTC().Format(http.TimeFormat)} {
+		var calls atomic.Int32
+		h, url := serve(t, func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.Header().Set("Retry-After", header)
+			w.WriteHeader(http.StatusTooManyRequests)
+		})
+		resp, err := h.Get(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusTooManyRequests || calls.Load() != 1 {
+			t.Errorf("%s: %d after %d calls", header, resp.StatusCode, calls.Load())
+		}
 	}
 }
