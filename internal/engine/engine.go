@@ -19,7 +19,6 @@ const (
 	defaultCandidates = 5
 	maxCandidates     = 10
 	tieMargin         = 3.0 // scores this close are treated as equal
-	unfixedWeight     = 0.25
 	exploitedPenalty  = 20.0
 	penaltyScale      = 50.0
 	dateLayout        = "2006-01-02"
@@ -186,16 +185,10 @@ func Recommend(s model.Snapshot, r model.Request, asOf time.Time) (model.Result,
 		}
 		fit = append(fit, img)
 	}
-	// Debian and Ubuntu list vulnerabilities that have no fix, but Alpine and
-	// others mostly do not. Counting them would punish the more open ones.
-	unfixed := unfixedWeight
 	mixed := slices.ContainsFunc(fit, func(i model.Image) bool { return i.OS != fit[0].OS })
-	if mixed {
-		unfixed = 0
-	}
 	var kept []model.Scored
 	for _, img := range fit {
-		kept = append(kept, score(img, s, r.Arch, presets[r.Priority], unfixed, asOf))
+		kept = append(kept, score(img, s, r.Arch, presets[r.Priority], asOf))
 	}
 	for _, u := range s.Unsupported {
 		if u.Family == r.Family {
@@ -425,7 +418,9 @@ func reject(i model.Image, s model.Snapshot, f model.Family, r model.Request, wa
 	return "", ""
 }
 
-func score(i model.Image, s model.Snapshot, archs []string, w weights, unfixed float64, asOf time.Time) model.Scored {
+// score rates an image by its own facts alone, so that it does not depend on
+// what the image is compared with.
+func score(i model.Image, s model.Snapshot, archs []string, w weights, asOf time.Time) model.Scored {
 	out := model.Scored{Image: i.Ref(), Pinned: i.Pinned(), Version: i.Version, Variant: variantName(i.Variant), OS: i.OS + " " + i.OSVersion, Libc: i.Libc, HasShell: i.HasShell}
 	if i.Patch != "" {
 		out.Version = i.Patch
@@ -451,7 +446,10 @@ func score(i model.Image, s model.Snapshot, archs []string, w weights, unfixed f
 					sum.FixableCritHigh++
 				}
 			} else {
-				pts *= unfixed
+				// Debian and Ubuntu list vulnerabilities that have no fix, but
+				// Alpine and others mostly do not. Counting them would punish the
+				// more open ones.
+				pts = 0
 			}
 			if slices.Contains(s.KEV, v.ID) {
 				exploited = append(exploited, v.ID)
@@ -716,7 +714,7 @@ func warnings(kept []model.Scored, mixed bool, r model.Request) []string {
 	var out []string
 	pick := kept[0]
 	if mixed {
-		out = append(out, "The compared images use different Linux distributions, and not all of them list vulnerabilities that have no fix. So those do not affect the scores, unless they are being used in attacks, and the totals are not directly comparable.")
+		out = append(out, "The compared images use different Linux distributions, and not all of them list vulnerabilities that have no fix, so the totals are not directly comparable. The scores are: they leave those out, unless they are being used in attacks.")
 	}
 	if strings.HasPrefix(r.Version, pick.Version+".") {
 		out = append(out, fmt.Sprintf("The names of the image only say version %s, so check that it holds %s.", pick.Version, r.Version))

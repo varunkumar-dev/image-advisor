@@ -97,9 +97,6 @@ func (a *Advisor) Recommend(ctx context.Context, req model.Request) (model.Resul
 	}
 	r = engine.WithVersion(s, r, asOf)
 	var notes []string
-	if s.KEV == nil {
-		notes = append(notes, "CISA's known-exploited list could not be read, so images with such vulnerabilities were not removed.")
-	}
 	if !s.Families[r.Family].Deprecated {
 		notes = append(notes, a.lookInside(ctx, &s, r, support, asOf, ev)...)
 	}
@@ -198,7 +195,7 @@ func (a *Advisor) describe(ctx context.Context, family string, asOf time.Time, e
 		}
 		return s, nil, fmt.Errorf("%q is not a Docker Official Image; choose one of: %s", family, strings.Join(sorted(library), ", "))
 	}
-	if err := errors.Join(errs[1], errs[3]); err != nil {
+	if err := errors.Join(errs[1], errs[2], errs[3]); err != nil {
 		return s, nil, fmt.Errorf("not every source could be read, so there is no recommendation: %w", err)
 	}
 

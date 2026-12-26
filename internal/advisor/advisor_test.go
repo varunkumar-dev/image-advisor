@@ -83,9 +83,13 @@ func TestSlowImageIsReadyNextTime(t *testing.T) {
 
 // Whatever fails, an image is never recommended without its evidence.
 func TestSourceFailures(t *testing.T) {
-	for source, want := range map[string]string{"library": "error", "support": "error", "notes": "error", "registry": "no pick", "osv": "no pick", "osv details": "no pick", "kev": "warning"} {
+	for source, want := range map[string]string{"library": "error", "support": "error", "notes": "error", "registry": "no pick", "osv": "no pick", "osv details": "no pick", "kev": "clean", "kev and its copy": "error"} {
 		w := livetest.New(t)
 		w.Down(source, true)
+		if source == "kev and its copy" {
+			w.Down("kev", true)
+			w.Down("kev copy", true)
+		}
 		res, err := advise(w.Client(t.TempDir())).Recommend(ctx, model.Request{Family: "python", Libc: "glibc"})
 		got := "clean"
 		switch {
@@ -93,8 +97,6 @@ func TestSourceFailures(t *testing.T) {
 			got = "error"
 		case res.Pick == nil:
 			got = "no pick"
-		case strings.Contains(strings.Join(res.Warnings, "\n"), "CISA"):
-			got = "warning"
 		}
 		if got != want {
 			t.Errorf("%s down: %s, want %s (%v %+v)", source, got, want, err, res)

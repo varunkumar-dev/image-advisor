@@ -9,15 +9,15 @@ $ image-advisor recommend --family python --version 3.13 --libc glibc
 
 FROM python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
 
-python:3.13-slim scored 21.6 points more than the next best, python:3.13, mainly because its vulnerabilities cost it fewer points.
+python:3.13-slim scored 15.2 points more than the next best, python:3.13, mainly because its vulnerabilities cost it fewer points.
 python:3.13-slim has 127 known vulnerabilities. 8 can be fixed by an update, including 5 critical or high. None are known to be used in attacks.
 
 IMAGE                               SCORE   SIZE MB   VULNS  FIXABLE     REBUILT  SUPPORTED UNTIL
-python:3.13-slim                     65.1      43.1     127        8  2026-12-19  2029-10-31
-python:3.13                          43.5     414.4     571        8  2026-12-19  2029-10-31
+python:3.13-slim                     81.5      43.1     127        8  2026-12-19  2029-10-31
+python:3.13                          66.3     414.4     572        8  2026-12-19  2029-10-31
 Rejected python:3.13-alpine: uses musl
 
-Checked 2026-12-25T22:10:08Z. Oldest data used: 2026-12-25T22:09:26Z.
+Checked 2026-12-26T02:18:14Z. Oldest data used: 2026-12-26T01:00:56Z.
 ```
 
 Fixed rules make the choice, not the AI, so the same facts always give the same answer. It runs on your computer and needs no account or API key.
@@ -170,9 +170,9 @@ The rest get a score out of 100. `--priority` sets how the points are split:
 | Publisher | Official or verified | 10 | 10 | 10 |
 | Download size | 10 MB or less; no points at 1,000 | 10 | 25 | 40 |
 
-For vulnerabilities, each one adds a penalty: 8 for critical, 3 for high, 1 for medium or unknown, 0.2 for low. One with no fix yet counts for a quarter, and one being used in attacks adds 20. The points are then `60 / (1 + penalty / 50)`, with 45 or 30 in place of 60 for the other priorities. Kernel packages don't count, because containers use the host's kernel.
+For vulnerabilities, each one adds a penalty: 8 for critical, 3 for high, 1 for medium or unknown, 0.2 for low. One with no fix yet costs nothing, and one being used in attacks adds 20, fix or no fix. The points are then `60 / (1 + penalty / 50)`, with 45 or 30 in place of 60 for the other priorities. Kernel packages don't count, because containers use the host's kernel.
 
-When the compared images use different Linux distributions, vulnerabilities with no fix yet don't count at all, unless they're being used in attacks. Debian and Ubuntu list them but Alpine mostly doesn't, so counting them would punish the distributions that tell you more. The answer still shows the totals and says when this rule applied.
+Vulnerabilities with no fix yet are left out because Debian and Ubuntu list them but Alpine mostly doesn't, so counting them would punish the distributions that tell you more. The answer still shows the totals. An image's score depends only on its own facts and the date, not on what it's compared with.
 
 Images within 3 points of each other are a tie. glibc wins a tie, then the smaller download, and the answer says so. If nobody publishes a support date, the image stays in but gets 0 for support and a warning.
 
@@ -196,7 +196,7 @@ Docker publishes a list of contents with about three quarters of the images. For
 
 **Saved answers.** They live in your user cache folder, or in the folder set in `IMAGE_ADVISOR_CACHE`, inside a folder named `image-advisor-v1`. Saved answers over 30 days old are deleted. Other files are never touched.
 
-**When a source is down.** It tries again twice. If that fails, you get its last saved answer, with a warning that says how old it is. After 7 days the tool refuses to answer unless you use `--offline`. If nothing was saved, it leaves out the images it couldn't check and lists them with the reason, or tells you it can't answer. That includes an image with only some of its vulnerability details missing, because it would look safer than it is. The one exception is CISA's list: without it you still get a recommendation, with a warning.
+**When a source is down.** It tries again twice. If that fails, you get its last saved answer, with a warning that says how old it is. After 7 days the tool refuses to answer unless you use `--offline`. If nothing was saved, it leaves out the images it couldn't check and lists them with the reason, or tells you it can't answer. That includes an image with only some of its vulnerability details missing, because it would look safer than it is. CISA's list has a second source, its copy on GitHub. Without either, there is no recommendation.
 
 **Privacy.** The sources see only the names and versions of public images and the software in them. Nothing about your project is sent, including the use case, and there's no usage tracking.
 

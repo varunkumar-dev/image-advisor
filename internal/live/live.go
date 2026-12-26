@@ -30,6 +30,8 @@ import (
 const (
 	maxBody = 64 << 20
 	maxSBOM = 256 << 20
+
+	kevTimeout = 10 * time.Second
 )
 
 // Client reads the live sources.
@@ -38,7 +40,8 @@ type Client struct {
 	Cache *cache.Cache
 	OSV   *osv.Client
 
-	LibraryURL, NotesURL, SupportURL, KEVURL, GoURL string
+	LibraryURL, NotesURL, SupportURL, GoURL string
+	KEVURLs                                 []string // the same list, in the order to try
 	// Hub resolves tags. Mirrors hold the same images and are asked for their
 	// contents first, because Docker Hub limits downloads without an account.
 	Hub      string
@@ -52,10 +55,11 @@ func New(h *http.Client, c *cache.Cache) *Client {
 		LibraryURL: "https://codeload.github.com/docker-library/official-images/tar.gz/refs/heads/master",
 		NotesURL:   "https://raw.githubusercontent.com/docker-library/docs/master/",
 		SupportURL: "https://endoflife.date/api/v1/products/full",
-		KEVURL:     "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
-		GoURL:      "https://storage.googleapis.com/go-vulndb/index/modules.json",
-		Hub:        "index.docker.io/library",
-		Mirrors:    []string{"mirror.gcr.io/library", "public.ecr.aws/docker/library", "index.docker.io/library"}}
+		KEVURLs: []string{"https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+			"https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json"},
+		GoURL:   "https://storage.googleapis.com/go-vulndb/index/modules.json",
+		Hub:     "index.docker.io/library",
+		Mirrors: []string{"mirror.gcr.io/library", "public.ecr.aws/docker/library", "index.docker.io/library"}}
 }
 
 // saved keeps the result of fetch as JSON.
@@ -163,31 +167,46 @@ func (c *Client) Support(ctx context.Context) (map[string][]model.Cycle, cache.I
 	})
 }
 
-// KEV returns CISA's known-exploited CVEs.
+// KEV returns CISA's known-exploited CVEs, from its website or its copy on GitHub.
 func (c *Client) KEV(ctx context.Context) ([]string, cache.Info, error) {
 	return saved(ctx, c.Cache, "kev", time.Hour, func(ctx context.Context) ([]string, error) {
-		body, err := c.get(ctx, c.KEVURL)
-		if err != nil {
-			return nil, err
+		var errs []error
+		for _, url := range c.KEVURLs {
+			out, err := c.kev(ctx, url)
+			if err == nil {
+				return out, nil
+			}
+			errs = append(errs, err)
 		}
-		defer body.Close()
-		var in struct {
-			Vulnerabilities []struct {
-				ID string `json:"cveID"`
-			} `json:"vulnerabilities"`
-		}
-		if err := json.NewDecoder(io.LimitReader(body, maxBody)).Decode(&in); err != nil {
-			return nil, fmt.Errorf("cisa: %w", err)
-		}
-		if len(in.Vulnerabilities) == 0 {
-			return nil, errors.New("cisa: the list is empty")
-		}
-		out := make([]string, 0, len(in.Vulnerabilities))
-		for _, v := range in.Vulnerabilities {
-			out = append(out, v.ID)
-		}
-		return out, nil
+		return nil, errors.Join(errs...)
 	})
+}
+
+func (c *Client) kev(ctx context.Context, url string) ([]string, error) {
+	// A site that never answers must leave time for the next one.
+	ctx, cancel := context.WithTimeout(ctx, kevTimeout)
+	defer cancel()
+	body, err := c.get(ctx, url)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	var in struct {
+		Vulnerabilities []struct {
+			ID string `json:"cveID"`
+		} `json:"vulnerabilities"`
+	}
+	if err := json.NewDecoder(io.LimitReader(body, maxBody)).Decode(&in); err != nil {
+		return nil, fmt.Errorf("cisa: %w", err)
+	}
+	if len(in.Vulnerabilities) == 0 {
+		return nil, errors.New("cisa: the list is empty")
+	}
+	out := make([]string, 0, len(in.Vulnerabilities))
+	for _, v := range in.Vulnerabilities {
+		out = append(out, v.ID)
+	}
+	return out, nil
 }
 
 // Digest returns the digest a tag points to now. It uses a HEAD request, which
