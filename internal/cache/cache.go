@@ -3,6 +3,7 @@
 package cache
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -83,8 +84,10 @@ func (c *Cache) clean() {
 			if !f.Type().IsRegular() || !saved && !strings.HasPrefix(f.Name(), tempPrefix) {
 				continue
 			}
-			if i, err := f.Info(); err == nil && time.Since(i.ModTime()) > keep {
-				_ = os.Remove(filepath.Join(c.dir, g.Name(), f.Name()))
+			path := filepath.Join(c.dir, g.Name(), f.Name())
+			i, err := f.Info()
+			if err == nil && (time.Since(i.ModTime()) > keep || time.Since(firstLine(path, i.ModTime())) > keep) {
+				_ = os.Remove(path)
 			}
 		}
 	}
@@ -103,8 +106,7 @@ func Offline(ctx context.Context) context.Context { return context.WithValue(ctx
 // started carries on after ctx ends, so that a slow one is ready for the next
 // request.
 func (c *Cache) Get(ctx context.Context, key string, ttl time.Duration, fetch func(context.Context) ([]byte, error)) ([]byte, Info, error) {
-	h := sha256.Sum256([]byte("v2/" + key))
-	name := hex.EncodeToString(h[:])
+	name := checksum([]byte("v2/" + key))
 	path := filepath.Join(c.dir, name[:2], name)
 	old, at, found := read(path)
 	if found && time.Since(at) < ttl {
@@ -148,9 +150,38 @@ func (c *Cache) Get(ctx context.Context, key string, ttl time.Duration, fetch fu
 	return nil, Info{}, err
 }
 
-// read returns saved data and when it was fetched, which is the first line of the
-// file. Copying a file can make it look new, so the file's own time only counts
-// when it is older. A time in the future says nothing, so that data is not used.
+// fetched returns when saved data was fetched, from the first line of its file.
+// Copying a file can make it look new, so the file's own time only counts when it
+// is older. A time in the future says nothing.
+func fetched(line string, file time.Time) (time.Time, bool) {
+	at, err := time.Parse(time.RFC3339Nano, line)
+	if err != nil || time.Until(at) > clockSlack {
+		return time.Time{}, false
+	}
+	if file.Before(at) {
+		at = file
+	}
+	return at, true
+}
+
+// firstLine is fetched without reading the whole file. It returns the file's own
+// time when the first line has none.
+func firstLine(path string, file time.Time) time.Time {
+	f, err := os.Open(path)
+	if err != nil {
+		return file
+	}
+	defer f.Close()
+	line, _ := bufio.NewReaderSize(f, 64).ReadSlice('\n')
+	if at, ok := fetched(strings.TrimSuffix(string(line), "\n"), file); ok {
+		return at
+	}
+	return file
+}
+
+// read returns saved data and when it was fetched. The data comes after two
+// lines, the time and the data's SHA-256. Data that is damaged or too old to keep
+// is not used, so that it is fetched again.
 func read(path string) ([]byte, time.Time, bool) {
 	i, err := os.Stat(path)
 	if err != nil {
@@ -160,15 +191,18 @@ func read(path string) ([]byte, time.Time, bool) {
 	if err != nil {
 		return nil, time.Time{}, false
 	}
-	line, data, _ := bytes.Cut(b, []byte("\n"))
-	at, err := time.Parse(time.RFC3339Nano, string(line))
-	if err != nil || time.Until(at) > clockSlack {
+	line, rest, _ := bytes.Cut(b, []byte("\n"))
+	sum, data, _ := bytes.Cut(rest, []byte("\n"))
+	at, ok := fetched(string(line), i.ModTime())
+	if !ok || time.Since(at) > keep || string(sum) != checksum(data) {
 		return nil, time.Time{}, false
 	}
-	if i.ModTime().Before(at) {
-		at = i.ModTime()
-	}
 	return data, at, true
+}
+
+func checksum(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
 }
 
 // write replaces a file in one step, so readers never see half of it.
@@ -181,7 +215,7 @@ func write(path string, at time.Time, b []byte) error {
 		return err
 	}
 	defer os.Remove(t.Name())
-	_, err = t.Write(append([]byte(at.UTC().Format(time.RFC3339Nano)+"\n"), b...))
+	_, err = t.Write(append([]byte(at.UTC().Format(time.RFC3339Nano)+"\n"+checksum(b)+"\n"), b...))
 	if err := errors.Join(err, t.Close()); err != nil {
 		return err
 	}

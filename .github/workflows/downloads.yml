@@ -1,5 +1,5 @@
-# Builds the downloads without publishing them, when something changes that they
-# depend on. This way a release does not fail, or go wrong, for the first time
+# Builds the downloads without publishing them, when something changes that goes
+# into them or checks them. This way a release does not fail, or go wrong, for the first time
 # after its tag has been pushed.
 name: Downloads
 
@@ -10,9 +10,13 @@ on:
       - .github/check-downloads.sh
       - .github/workflows/downloads.yml
       - .github/workflows/release.yml
-      - internal/licences/**
       - go.mod
       - go.sum
+      - "**.go"
+      - "!**_test.go"
+      - main_test.go # runs the program from a download
+      - README.md
+      - LICENSE
 
 permissions:
   contents: read
