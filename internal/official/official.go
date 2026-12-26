@@ -196,6 +196,7 @@ func Select(family string, builds []Build, cycles []model.Cycle, today string) (
 			continue
 		}
 		c.img.Version, c.img.Patch = line, patchOf(b.Tags, line)
+		c.img.ExactTag = exactTag(b.Tags, c.img.Patch)
 		for v := range names {
 			c.img.VariantNames = append(c.img.VariantNames, v)
 		}
@@ -275,6 +276,17 @@ func patchOf(tags []string, line string) string {
 	for _, t := range tags {
 		if m := number.FindStringSubmatch(t); line != "" && m != nil && strings.HasPrefix(m[1], line+".") && len(m[1]) > len(out) {
 			out = m[1]
+		}
+	}
+	return out
+}
+
+// exactTag is the shortest tag that names the patch.
+func exactTag(tags []string, patch string) string {
+	out := ""
+	for _, t := range tags {
+		if m := number.FindStringSubmatch(t); patch != "" && m != nil && m[1] == patch && (out == "" || len(t) < len(out)) {
+			out = t
 		}
 	}
 	return out

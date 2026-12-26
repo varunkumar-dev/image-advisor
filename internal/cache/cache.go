@@ -36,6 +36,15 @@ type Info struct {
 	Stale bool // past its lifetime, because the source could not be reached
 }
 
+// Oldest combines what is known about two answers that are used together.
+func (i Info) Oldest(o Info) Info {
+	if i.At.IsZero() || (!o.At.IsZero() && o.At.Before(i.At)) {
+		i.At = o.At
+	}
+	i.Stale = i.Stale || o.Stale
+	return i
+}
+
 // Cache is a folder of downloaded data.
 type Cache struct {
 	dir   string

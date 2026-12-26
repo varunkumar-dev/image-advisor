@@ -10,14 +10,14 @@ $ image-advisor recommend --family python --version 3.13 --libc glibc
 FROM python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
 
 python:3.13-slim scored 15.2 points more than the next best, python:3.13, mainly because its vulnerabilities cost it fewer points.
-python:3.13-slim has 127 known vulnerabilities. 8 can be fixed by an update, including 5 critical or high. None are known to be used in attacks.
+python:3.13-slim has 127 known vulnerabilities. 8 can be fixed by an update, including 5 critical or high. 26 critical or high have no fix yet. None are known to be used in attacks.
 
-IMAGE                               SCORE   SIZE MB   VULNS  FIXABLE     REBUILT  SUPPORTED UNTIL
-python:3.13-slim                     81.5      43.1     127        8  2026-12-19  2029-10-31
-python:3.13                          66.3     414.4     572        8  2026-12-19  2029-10-31
+IMAGE                               SCORE   SIZE MB   VULNS  FIXABLE     REBUILT  SUPPORTED UNTIL  LINUX UNTIL
+python:3.13-slim                     81.5      43.1     127        8  2026-12-19  2029-10-31       2030-06-30
+python:3.13                          66.3     414.4     572        8  2026-12-19  2029-10-31       2030-06-30
 Rejected python:3.13-alpine: uses musl
 
-Checked 2026-12-26T02:18:14Z. Oldest data used: 2026-12-26T01:00:56Z.
+Checked 2026-12-26T04:30:52Z. Oldest data used: 2026-12-26T02:32:51Z.
 ```
 
 Fixed rules make the choice, not the AI, so the same facts always give the same answer. It runs on your computer and needs no account or API key.
@@ -95,9 +95,9 @@ Then ask for what you need, such as "write a Dockerfile for this project". The m
 
 ### How much context it uses
 
-Very little. There's only one tool, and its description and options are about 2,800 characters, or under 1,000 tokens by our estimate. Some apps also load the description of the answer's format, which adds about 4,300 characters.
+Very little. There's only one tool, and its description and options are about 2,800 characters, or under 1,000 tokens by our estimate. Some apps also load the description of the answer's format, which adds about 5,900 characters.
 
-A typical answer is another 2,000 to 2,700 characters, also under 1,000 tokens. It gives vulnerability counts, not the full list, and names only the ones being used in attacks. So `python:3.13`, with hundreds of vulnerabilities, takes no more room than a clean image.
+A typical answer is another 2,300 to 3,100 characters, also around 1,000 tokens. It gives vulnerability counts, not the full list, and names only the ones being used in attacks. So `python:3.13`, with hundreds of vulnerabilities, takes no more room than a clean image.
 
 ## Use it from the command line
 
@@ -112,7 +112,7 @@ Only `--family` is required. The AI app has the same options, written with under
 | Option | Default | What it does |
 | --- | --- | --- |
 | `--family` | | The image name, such as `python` or `postgres` |
-| `--version` | newest supported | A version, such as `3.13`. An exact one, such as `3.13.2`, allows only that, and Docker keeps few of them up to date. If it has moved on, the answer says which version to ask for. Where a project has long-term support releases, the default is the newest of those |
+| `--version` | newest supported | A version, such as `3.13`. An exact one, such as `3.13.2`, allows only that, and Docker keeps few of them up to date. If it has moved on, or the image's names don't confirm that version, there's no recommendation and the answer says which version to ask for. Where a project has long-term support releases, the default is the newest of those |
 | `--variant` | the plain image | A kind of build, such as `jre` for Java or `fpm` for PHP. The answer lists the others. Slim and Alpine builds are not variants, because every variant already includes them |
 | `--arch` | `amd64` | Processor types, separated by commas. The image must support all of them |
 | `--libc` | `any` | `glibc` or `musl`. Choose `glibc` if you install prebuilt binaries that have no musl version, such as PyTorch |
@@ -154,9 +154,9 @@ First it throws out images that can't be right:
 - Docker lists them as deprecated. The answer names the official replacements.
 - Their contents can't be checked. The answer says so and never shows them as clean.
 
-With several processor types, all of them have to pass. The score and the vulnerability counts are those of the worst one, but vulnerabilities being used in attacks are named for all of them.
+With several processor types, all of them have to pass. The score is that of the worst one. The vulnerability counts cover all of them, and the full answer also gives the counts for each.
 
-An image is often published on several distribution releases, such as Debian trixie and bookworm. Only Docker's usual one is compared, unless it can't be checked, is out of support or isn't what you asked for. Then up to two others are tried.
+An image is often published on several distribution releases, such as Debian trixie and bookworm. Only Docker's usual one is compared, unless it can't be checked or doesn't fit. Then up to two others are tried. If some were left untried and nothing fits, the answer names them.
 
 If nothing is left, it tells you which rule removed the most. It never relaxes a rule quietly.
 
@@ -172,7 +172,7 @@ The rest get a score out of 100. `--priority` sets how the points are split:
 
 For vulnerabilities, each one adds a penalty: 8 for critical, 3 for high, 1 for medium or unknown, 0.2 for low. One with no fix yet costs nothing, and one being used in attacks adds 20, fix or no fix. The points are then `60 / (1 + penalty / 50)`, with 45 or 30 in place of 60 for the other priorities. Kernel packages don't count, because containers use the host's kernel.
 
-Vulnerabilities with no fix yet are left out because Debian and Ubuntu list them but Alpine mostly doesn't, so counting them would punish the distributions that tell you more. The answer still shows the totals. An image's score depends only on its own facts and the date, not on what it's compared with.
+Vulnerabilities with no fix yet are left out because Debian and Ubuntu list them but Alpine mostly doesn't, so counting them would punish the distributions that tell you more. The answer still shows the totals. So a high score doesn't mean there are no unfixed ones, and the answer says how many of those are critical or high. An image's score depends only on its own facts and the date, not on what it's compared with.
 
 Images within 3 points of each other are a tie. glibc wins a tie, then the smaller download, and the answer says so. If nobody publishes a support date, the image stays in but gets 0 for support and a warning.
 
@@ -196,7 +196,7 @@ Docker publishes a list of contents with about three quarters of the images. For
 
 **Saved answers.** They live in your user cache folder, or in the folder set in `IMAGE_ADVISOR_CACHE`, inside a folder named `image-advisor-v1`. Saved answers over 30 days old are deleted. Other files are never touched.
 
-**When a source is down.** It tries again twice. If that fails, you get its last saved answer, with a warning that says how old it is. After 7 days the tool refuses to answer unless you use `--offline`. If nothing was saved, it leaves out the images it couldn't check and lists them with the reason, or tells you it can't answer. That includes an image with only some of its vulnerability details missing, because it would look safer than it is. CISA's list has a second source, its copy on GitHub. Without either, there is no recommendation.
+**When a source is down.** It tries again twice, unless the source asks for a longer wait than five seconds. If that fails, you get its last saved answer, with a warning that says how old it is. After 7 days the tool refuses to answer unless you use `--offline`. If nothing was saved, it leaves out the images it couldn't check and lists them with the reason, or tells you it can't answer. That includes an image with only some of its vulnerability details missing, because it would look safer than it is. CISA's list has a second source, its copy on GitHub. Without either, there is no recommendation.
 
 **Privacy.** The sources see only the names and versions of public images and the software in them. Nothing about your project is sent, including the use case, and there's no usage tracking.
 

@@ -367,8 +367,8 @@ func created(cfg *v1.ConfigFile) string {
 
 // goNames returns the exact spelling of the vulnerable Go modules that have
 // capitals in their name, by lowercase name.
-func (c *Client) goNames(ctx context.Context) (map[string][]string, error) {
-	out, _, err := saved(ctx, c.Cache, "go-names", 24*time.Hour, func(ctx context.Context) (map[string][]string, error) {
+func (c *Client) goNames(ctx context.Context) (map[string][]string, cache.Info, error) {
+	return saved(ctx, c.Cache, "go-names", 24*time.Hour, func(ctx context.Context) (map[string][]string, error) {
 		body, err := c.get(ctx, c.GoURL)
 		if err != nil {
 			return nil, err
@@ -386,7 +386,6 @@ func (c *Client) goNames(ctx context.Context) (map[string][]string, error) {
 		}
 		return out, nil
 	})
-	return out, err
 }
 
 // Vulns returns the known vulnerabilities of a contents list. complete is false
@@ -396,9 +395,10 @@ func (c *Client) Vulns(ctx context.Context, pkgs []model.Package) (found []model
 	// Contents lists write Go modules in lowercase, but OSV needs their exact
 	// spelling.
 	var goErr error
+	var goInfo cache.Info
 	if slices.ContainsFunc(pkgs, func(p model.Package) bool { return p.Ecosystem == "Go" }) {
 		var names map[string][]string
-		names, goErr = c.goNames(ctx)
+		names, goInfo, goErr = c.goNames(ctx)
 		for _, p := range slices.Clone(pkgs) {
 			if p.Ecosystem != "Go" {
 				continue
@@ -411,5 +411,8 @@ func (c *Client) Vulns(ctx context.Context, pkgs []model.Package) (found []model
 		}
 	}
 	found, complete, info, err = c.OSV.Vulns(ctx, pkgs)
+	if goErr == nil {
+		info = info.Oldest(goInfo)
+	}
 	return found, complete && goErr == nil, info, err
 }

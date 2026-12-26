@@ -7,9 +7,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/varunkumar-dev/image-advisor/internal/cache"
 	"github.com/varunkumar-dev/image-advisor/internal/model"
@@ -71,7 +75,7 @@ func TestVulns(t *testing.T) {
 		http.NotFound(w, r)
 	})
 	in := map[string]match{"DEBIAN-CVE-2026-1000": {Packages: []int{0}}, "GHSA-x": {Packages: []int{0}}, "GONE": {Packages: []int{0}}, "ALPINE-CVE-2026-3000": {Packages: []int{0}}}
-	got, err := c.details(context.Background(), in, []model.Package{p})
+	got, _, err := c.details(context.Background(), in, []model.Package{p})
 	want := []model.Vuln{
 		{ID: "CVE-2026-1000", Severity: "CRITICAL"},
 		{ID: "CVE-2026-2000", Severity: "MEDIUM", Fixable: true},
@@ -132,7 +136,7 @@ func TestUnreadableSeverityIsReported(t *testing.T) {
 		})
 		in := map[string]match{"DEBIAN-CVE-2026-1000": {Modified: "1", Packages: []int{0}}}
 		for range 2 {
-			if _, err := c.details(context.Background(), in, []model.Package{{Ecosystem: "Debian:13", Name: "p"}}); (err == nil) != complete {
+			if _, _, err := c.details(context.Background(), in, []model.Package{{Ecosystem: "Debian:13", Name: "p"}}); (err == nil) != complete {
 				t.Errorf("%d: %v", status, err)
 			}
 		}
@@ -140,6 +144,90 @@ func TestUnreadableSeverityIsReported(t *testing.T) {
 		if complete && calls != 1 {
 			t.Errorf("%d: asked %d times", status, calls)
 		}
+	}
+}
+
+func TestFixBelongsToTheInstalledVersion(t *testing.T) {
+	const back = `{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"1.1.0"},{"introduced":"2.0.0"}]}`
+	for _, c := range []struct {
+		name, ecosystem, version, ranges string
+		want                             bool
+	}{
+		{"before the first fix", "npm", "1.0.0", back, true},
+		{"came back", "npm", "2.1.0", back, false},
+		{"numbers, not letters", "npm", "1.0.10", `{"events":[{"introduced":"0"},{"fixed":"1.0.9"},{"introduced":"1.0.10"},{"fixed":"1.0.11"},{"introduced":"3.0.0"}]}`, true},
+		{"events in any order", "npm", "2.1.0", `{"events":[{"introduced":"2.0.0"},{"fixed":"1.1.0"},{"introduced":"0"}]}`, false},
+		{"another branch has none", "npm", "2.1.0", `{"events":[{"introduced":"0"},{"fixed":"1.1.0"}]},{"events":[{"introduced":"2.0.0"},{"last_affected":"2.1.0"}]}`, false},
+		{"another branch is not ours", "npm", "1.0.0", `{"events":[{"introduced":"0"},{"fixed":"1.1.0"}]},{"events":[{"introduced":"2.0.0"},{"last_affected":"2.1.0"}]}`, true},
+		{"past the last affected one", "npm", "3.0.0", `{"events":[{"introduced":"0"},{"last_affected":"2.0.0"}]},{"events":[{"introduced":"2.5.0"},{"fixed":"3.1.0"}]}`, true},
+		{"overlapping, one without", "npm", "1.0.0", `{"events":[{"introduced":"0"},{"fixed":"1.1.0"}]},{"events":[{"introduced":"0.5.0"}]}`, false},
+		{"commits are not versions", "PyPI", "1.0", `{"type":"GIT","events":[{"introduced":"0"},{"fixed":"abc"}]},{"type":"ECOSYSTEM","events":[{"introduced":"0"}]}`, false},
+		{"Debian order", "Debian:13", "1.0~rc1-1", `{"events":[{"introduced":"0"},{"fixed":"1.0-1"},{"introduced":"1.0-2"}]}`, true},
+		{"Alpine order", "Alpine:v3.25", "1.2.3-r10", `{"events":[{"introduced":"0"},{"fixed":"1.2.3-r9"},{"introduced":"1.2.3-r10"}]}`, false},
+		{"order unknown", "Elsewhere", "2.1.0", back, true},
+		{"never fixed", "npm", "1.0.0", `{"events":[{"introduced":"0"}]}`, false},
+	} {
+		var r record
+		body := fmt.Sprintf(`{"affected":[{"package":{"name":"p","ecosystem":%q},"ranges":[%s]}]}`, c.ecosystem, c.ranges)
+		if err := json.Unmarshal([]byte(body), &r); err != nil {
+			t.Fatal(err)
+		}
+		if got := hasFix(r, model.Package{Name: "p", Ecosystem: c.ecosystem, Version: c.version}); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+}
+
+// The severity record is saved for a day. An older one may only be used when it
+// cannot be read again, and then its age has to be known.
+func TestAgeOfSeverityIsReported(t *testing.T) {
+	var down atomic.Bool
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/v1/querybatch":
+			fmt.Fprint(w, `{"results":[{"vulns":[{"id":"GHSA-1","modified":"1"}]}]}`)
+		case r.URL.Path == "/v1/vulns/GHSA-1":
+			fmt.Fprint(w, `{"aliases":["CVE-2026-1"]}`)
+		case down.Load():
+			http.Error(w, "no", http.StatusServiceUnavailable)
+		default:
+			fmt.Fprint(w, `{"database_specific":{"severity":"HIGH"}}`)
+		}
+	})
+	dir := t.TempDir()
+	c.Cache = cache.New(dir)
+	ask := func() cache.Info {
+		t.Helper()
+		found, complete, info, err := c.Vulns(context.Background(), []model.Package{{Ecosystem: "npm", Name: "p", Version: "1"}})
+		if err != nil || !complete || len(found) != 1 || found[0].Severity != "HIGH" {
+			t.Fatalf("%v %v %+v", err, complete, found)
+		}
+		return info
+	}
+	if i := ask(); i.Stale || time.Since(i.At) > time.Minute {
+		t.Fatalf("new: %+v", i)
+	}
+	old := time.Now().Add(-9 * 24 * time.Hour)
+	files, _ := filepath.Glob(filepath.Join(dir, "*", "*", "*"))
+	aged := 0
+	for _, f := range files {
+		if b, _ := os.ReadFile(f); strings.Contains(string(b), "HIGH") {
+			aged++
+			if err := os.Chtimes(f, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if aged != 1 {
+		t.Fatalf("aged %d files", aged)
+	}
+	down.Store(true)
+	if i := ask(); !i.Stale || time.Since(i.At) < 8*24*time.Hour {
+		t.Fatalf("old: %+v", i)
+	}
+	down.Store(false)
+	if i := ask(); i.Stale || time.Since(i.At) > time.Minute {
+		t.Fatalf("read again: %+v", i)
 	}
 }
 
@@ -160,7 +248,7 @@ func TestRecordKinds(t *testing.T) {
 		http.NotFound(w, r)
 	})
 	in := map[string]match{"ALSA-1": {Packages: []int{0}}, "ALBA-1": {Packages: []int{0}}, "UBUNTU-CVE-2026-3000": {Packages: []int{1}}, "DEBIAN-CVE-2026-4000": {Packages: []int{0}}, "DEBIAN-CVE-2026-5000": {Packages: []int{0}}}
-	got, err := c.details(context.Background(), in, []model.Package{{Ecosystem: "E", Name: "p"}, {Ecosystem: "Ubuntu:Pro:E", Name: "p"}})
+	got, _, err := c.details(context.Background(), in, []model.Package{{Ecosystem: "E", Name: "p"}, {Ecosystem: "Ubuntu:Pro:E", Name: "p"}})
 	want := []model.Vuln{
 		{ID: "CVE-2026-1000", Severity: "CRITICAL", Fixable: true}, // one advisory, two vulnerabilities
 		{ID: "CVE-2026-2000", Severity: "UNKNOWN", Fixable: true},
@@ -208,7 +296,7 @@ func TestUbuntuNotices(t *testing.T) {
 			in[id] = match{Packages: []int{0}}
 		}
 	}
-	got, err := c.details(context.Background(), in, []model.Package{{Ecosystem: "Ubuntu:26.04:LTS", Name: "perl", Version: "1"}})
+	got, _, err := c.details(context.Background(), in, []model.Package{{Ecosystem: "Ubuntu:26.04:LTS", Name: "perl", Version: "1"}})
 	want := []model.Vuln{{ID: "CVE-2026-1000", Severity: "MEDIUM", Fixable: true}, {ID: "CVE-2026-4000", Severity: "UNKNOWN", Fixable: true}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("%v\n got %+v\nwant %+v", err, got, want)
