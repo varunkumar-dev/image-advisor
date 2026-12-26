@@ -134,6 +134,7 @@ func TestCopiedDataKeepsItsAge(t *testing.T) {
 		{"copied with its own time", 9 * day, 9 * day, 9 * day},
 		{"copied with an older time", 9 * day, 20 * day, 20 * day},
 		{"from the future", -2 * day, 0, 0},
+		{"too old to keep, with a new time", 31 * day, 0, 0},
 	} {
 		dir := t.TempDir()
 		cached := New(dir)
@@ -156,19 +157,38 @@ func TestCopiedDataKeepsItsAge(t *testing.T) {
 			if err == nil {
 				t.Errorf("%s: used %q %+v", c.name, b, i)
 			}
+			if _, err := os.Stat(files[0]); (err == nil) != (c.fetched < keep) {
+				t.Errorf("%s: %v", c.name, err)
+			}
 			continue
 		}
 		if err != nil || string(b) != "two\nlines" || !i.Stale || time.Since(i.At).Round(time.Minute) != c.want {
 			t.Errorf("%s: %q %+v %v", c.name, b, i, err)
 		}
 	}
-	// A file that does not start with a time is not one of ours.
-	dir := t.TempDir()
-	path := filepath.Join(dir, "x")
-	if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, ok := read(path); ok {
-		t.Error("data without a time was used")
+}
+
+func TestDamagedDataIsNotUsed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x")
+	for _, data := range []string{"two\nlines", ""} {
+		if err := write(path, time.Now(), []byte(data)); err != nil {
+			t.Fatal(err)
+		}
+		if b, _, ok := read(path); !ok || string(b) != data {
+			t.Errorf("%q: %q %v", data, b, ok)
+		}
+		whole, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Every way to cut the file short, including one that leaves only the time.
+		for n := range whole {
+			if err := os.WriteFile(path, whole[:n], 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if b, _, ok := read(path); ok && string(b) != data {
+				t.Errorf("%q cut to %d bytes gave %q", data, n, b)
+			}
+		}
 	}
 }

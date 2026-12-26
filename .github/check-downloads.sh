@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
-# Checks the six downloads that GoReleaser put in dist: their checksums, what is
-# in them, what they were built from, and that the one for this computer works.
+# Checks the six downloads that GoReleaser put in dist: their names, checksums and
+# contents, what they were built from, and that the one for this computer works.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 fail() { echo "check-downloads: $*" >&2; exit 1; }
 
 (cd dist && sha256sum --check --strict checksums.txt)
-[ "$(wc -l < dist/checksums.txt)" -eq 6 ] || fail "checksums.txt does not list 6 files"
+files=$(printf 'image-advisor_%s\n' {darwin,linux}_{amd64,arm64}.tar.gz windows_{amd64,arm64}.zip)
+[ "$(awk '{ print $2 }' dist/checksums.txt | LC_ALL=C sort)" = "$files" ] || fail "checksums.txt does not list exactly the six downloads"
+version=$(jq -r .version dist/metadata.json)
+# In a release, the version has to be the tag's.
+[ "${GITHUB_REF_TYPE-}" != tag ] || [ "v$version" = "$GITHUB_REF_NAME" ] || fail "built version $version for the tag $GITHUB_REF_NAME"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -33,8 +37,8 @@ for system in darwin linux windows; do
       grep -qF "$want" <<< "$info" || fail "$name was not built with $want"
     done
     # Every module in the program has to be in the list of licences.
-    while read -r module version; do
-      grep -qF "$module $version (" THIRD_PARTY_LICENSES.txt || fail "$name: no licence for $module $version"
+    while read -r module at; do
+      grep -qF "$module $at (" THIRD_PARTY_LICENSES.txt || fail "$name: no licence for $module $at"
     done < <(awk '$1 == "dep" { print $2, $3 }' <<< "$info")
     echo "$name is good"
   done
@@ -42,5 +46,7 @@ done
 
 IMAGE_ADVISOR_PROGRAM="$work/image-advisor_$(go env GOHOSTOS)_$(go env GOHOSTARCH)/image-advisor"
 export IMAGE_ADVISOR_PROGRAM
-"$IMAGE_ADVISOR_PROGRAM" version
-go test -count=1 -run '^TestMCPServerOverStdio$' .
+got=$("$IMAGE_ADVISOR_PROGRAM" version)
+[ "$got" = "$version" ] || fail "the program says it is version $got, not $version"
+echo "version $got"
+go test -count=1 -run '^TestRealProgram$' .
