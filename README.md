@@ -9,15 +9,18 @@ $ image-advisor recommend --family python --version 3.13 --libc glibc
 
 FROM python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
 
-python:3.13-slim scored 15.2 points more than the next best, python:3.13, mainly because its vulnerabilities cost it fewer points.
-python:3.13-slim has 127 known vulnerabilities. 8 can be fixed by an update, including 5 critical or high. 26 critical or high have no fix yet. None are known to be used in attacks.
+python:3.13-slim is the only image compared that fits the request and has no vulnerability that is being used in attacks.
+python:3.13-slim (amd64) has 127 known vulnerabilities. 8 can be fixed by an update, including 5 critical or high. 26 critical or high have no fix yet. None are known to be used in attacks.
+Checked for amd64. The digest can cover other processor types, which were not checked.
 
 IMAGE                               SCORE   SIZE MB   VULNS  FIXABLE     REBUILT  SUPPORTED UNTIL  LINUX UNTIL
-python:3.13-slim                     81.5      43.1     127        8  2026-12-19  2029-10-31       2030-06-30
-python:3.13                          66.3     414.4     572        8  2026-12-19  2029-10-31       2030-06-30
+python:3.13-slim                     81.5      43.2     127        8  2026-12-19  2029-10-31       2030-06-30
+python:3.13                          66.3     414.5     572        8  2026-12-19  2029-10-31       2030-06-30
 Rejected python:3.13-alpine: uses musl
+Warning: python:3.13 was compared but is not a safe fallback. It contains a known-exploited vulnerability with no fix yet: CVE-2026-123158.
+Next: Build the application and run its tests on this image. If the build or tests fail because of the image, ask the user what to do. Every other image compared that fits contains a vulnerability that is being used in attacks and has no fix yet.
 
-Checked 2026-12-26T04:30:52Z. Oldest data used: 2026-12-26T02:32:51Z.
+Checked 2026-12-26T16:48:21Z. Oldest data used: 2026-12-26T16:46:32Z.
 ```
 
 Fixed rules make the choice, not the AI, so the same facts always give the same answer. It runs on your computer and needs no account or API key.
@@ -57,7 +60,7 @@ The Mac and Windows programs aren't signed yet, so your computer may warn you or
 xattr -d com.apple.quarantine ~/.local/bin/image-advisor
 ```
 
-To check a download, compare its SHA-256 with the one in `checksums.txt` on the release page. The program is about 85 MB unpacked, because the tool that reads image contents is built in.
+To check a download, compare its SHA-256 with the one in `checksums.txt` on the release page. The program is about 85 MB unpacked, because the tool that reads image contents is built in. The licences of the code it contains are in `THIRD_PARTY_LICENSES.txt`, next to it in the download.
 
 ### Build it yourself
 
@@ -238,6 +241,10 @@ Push a version tag, such as `v0.1.0`. GitHub then runs the tests, builds the dow
 ```bash
 git tag v0.1.0 && git push origin v0.1.0
 ```
+
+## Contribute
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). To report a security problem, see [SECURITY.md](SECURITY.md).
 
 ## Licence
 
