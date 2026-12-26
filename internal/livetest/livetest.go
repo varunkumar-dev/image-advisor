@@ -114,7 +114,7 @@ func New(t testing.TB) *World {
 	})
 	handle("support", "/support", func(rw http.ResponseWriter, _ *http.Request) { fmt.Fprint(rw, support) })
 	kev := func(rw http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(rw, `{"vulnerabilities":[{"cveID":"CVE-2020-1"}]}`)
+		fmt.Fprint(rw, `{"count":1,"vulnerabilities":[{"cveID":"CVE-2020-1"}]}`)
 	}
 	handle("kev", "/kev", kev)
 	handle("kev copy", "/kev-copy", kev)
@@ -150,7 +150,8 @@ func New(t testing.TB) *World {
 		fmt.Fprintf(rw, `{"results":[%s]}`, strings.Join(out, ","))
 	})
 	handle("osv details", "/v1/vulns/", func(rw http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(rw, `{"upstream":["CVE-2026-1000"],"severity":[{"score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"}],"affected":[{"package":{"name":"openssl","ecosystem":"Debian:13"},"ranges":[{"events":[{"introduced":"0"},{"fixed":"9"}]}]}]}`)
+		fmt.Fprintf(rw, `{"id":%q,`, strings.TrimPrefix(r.URL.Path, "/v1/vulns/"))
+		fmt.Fprint(rw, `"upstream":["CVE-2026-1000"],"severity":[{"score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"}],"affected":[{"package":{"name":"openssl","ecosystem":"Debian:13"},"ranges":[{"events":[{"introduced":"0"},{"fixed":"9"}]}]}]}`)
 	})
 	s := httptest.NewServer(mux)
 	t.Cleanup(s.Close)

@@ -95,9 +95,9 @@ Then ask for what you need, such as "write a Dockerfile for this project". The m
 
 ### How much context it uses
 
-Very little. There's only one tool, and its description and options are about 2,800 characters, or under 1,000 tokens by our estimate. Some apps also load the description of the answer's format, which adds about 5,900 characters.
+Very little. There's only one tool, and its description and options are about 2,800 characters, or under 1,000 tokens by our estimate. Some apps also load the description of the answer's format, which adds about 6,300 characters.
 
-A typical answer is another 2,300 to 3,100 characters, also around 1,000 tokens. It gives vulnerability counts, not the full list, and names only the ones being used in attacks. So `python:3.13`, with hundreds of vulnerabilities, takes no more room than a clean image.
+A typical answer is another 2,300 to 3,200 characters, also around 1,000 tokens. It gives vulnerability counts, not the full list, and names only the ones being used in attacks. So `python:3.13`, with hundreds of vulnerabilities, takes no more room than a clean image.
 
 ## Use it from the command line
 
@@ -154,7 +154,9 @@ First it throws out images that can't be right:
 - Docker lists them as deprecated. The answer names the official replacements.
 - Their contents can't be checked. The answer says so and never shows them as clean.
 
-With several processor types, all of them have to pass. The score is that of the worst one. The vulnerability counts cover all of them, and the full answer also gives the counts for each.
+With several processor types, all of them have to pass. Each gets a score of its own, and the lowest one counts. The full answer gives the scores and the vulnerability counts for each, and names the one that set the score. The size shown is that of the largest build, and the rebuild date that of the oldest.
+
+The main counts cover all of them, with each vulnerability counted once. One that has a fix for only some processor types counts as fixable, and the answer says so. If it's critical or high where it has no fix, it also counts as unfixed.
 
 An image is often published on several distribution releases, such as Debian trixie and bookworm. Only Docker's usual one is compared, unless it can't be checked or doesn't fit. Then up to two others are tried. If some were left untried and nothing fits, the answer names them.
 
@@ -170,7 +172,7 @@ The rest get a score out of 100. `--priority` sets how the points are split:
 | Publisher | Official or verified | 10 | 10 | 10 |
 | Download size | 10 MB or less; no points at 1,000 | 10 | 25 | 40 |
 
-For vulnerabilities, each one adds a penalty: 8 for critical, 3 for high, 1 for medium or unknown, 0.2 for low. One with no fix yet costs nothing, and one being used in attacks adds 20, fix or no fix. The points are then `60 / (1 + penalty / 50)`, with 45 or 30 in place of 60 for the other priorities. Kernel packages don't count, because containers use the host's kernel.
+For vulnerabilities, each one adds a penalty: 8 for critical, 3 for high, 1 for medium or unknown, 0.2 for low. One with no fix yet costs nothing (a fix that's older than the installed version doesn't count), and one being used in attacks adds 20, fix or no fix. The points are then `60 / (1 + penalty / 50)`, with 45 or 30 in place of 60 for the other priorities. Kernel packages don't count, because containers use the host's kernel.
 
 Vulnerabilities with no fix yet are left out because Debian and Ubuntu list them but Alpine mostly doesn't, so counting them would punish the distributions that tell you more. The answer still shows the totals. So a high score doesn't mean there are no unfixed ones, and the answer says how many of those are critical or high. An image's score depends only on its own facts and the date, not on what it's compared with.
 
@@ -196,7 +198,7 @@ Docker publishes a list of contents with about three quarters of the images. For
 
 **Saved answers.** They live in your user cache folder, or in the folder set in `IMAGE_ADVISOR_CACHE`, inside a folder named `image-advisor-v1`. Saved answers over 30 days old are deleted. Other files are never touched.
 
-**When a source is down.** It tries again twice, unless the source asks for a longer wait than five seconds. If that fails, you get its last saved answer, with a warning that says how old it is. After 7 days the tool refuses to answer unless you use `--offline`. If nothing was saved, it leaves out the images it couldn't check and lists them with the reason, or tells you it can't answer. That includes an image with only some of its vulnerability details missing, because it would look safer than it is. CISA's list has a second source, its copy on GitHub. Without either, there is no recommendation.
+**When a source is down.** It tries again twice, unless the source asks for a longer wait than five seconds. If that fails, you get its last saved answer, with a warning that says how old it is. After 7 days the tool refuses to answer unless you use `--offline`. If nothing was saved, it leaves out the images it couldn't check and lists them with the reason, or tells you it can't answer. That includes an image with only some of its vulnerability details missing, because it would look safer than it is. CISA's list has a second source, its copy on GitHub. The copy is also used when the first list is damaged, such as one with fewer entries than it says it has. Without either, there is no recommendation.
 
 **Privacy.** The sources see only the names and versions of public images and the software in them. Nothing about your project is sent, including the use case, and there's no usage tracking.
 
@@ -215,7 +217,7 @@ About a quarter of the shared findings have a different severity, because the tw
 - **Catch the newest PHP problems.** OSV can be slow to link them to packages, which affects images such as `nextcloud`.
 - **Compare Alpine and Debian exactly.** Leaving out vulnerabilities with no fix makes the scores fairer, but they're still real. A Debian image can win while it has many of them, so check its total. Nobody can tell you how many Alpine has.
 - **Compare everything at once.** One request looks at up to 12 images, newest version first, and tells you if there were more. Set a version to narrow it down.
-- **Test your app.** Build and test it with the image you get. If that fails, try the next runner-up.
+- **Test your app.** Build and test it with the image you get. If that fails, try the image that the answer names next. It never names one with a vulnerability that's being used in attacks.
 
 ## Run the tests
 
