@@ -615,6 +615,36 @@ func TestUnknownBuildDateIsShownAsUnknown(t *testing.T) {
 	}
 }
 
+// However good its score is, an attacked image is the last choice.
+func TestCleanImageGoesAheadOfAnAttackedOne(t *testing.T) {
+	flagged := small("flagged", func(i *model.Image) {
+		i.Platforms[0].SizeMB, i.Platforms[0].Vulns = 10, []model.Vuln{{ID: "CVE-1", Severity: "CRITICAL"}}
+	})
+	worse := small("worse", func(i *model.Image) { i.Platforms[0].SizeMB, i.Platforms[0].Created = 1000, "2026-08-01" })
+	try := func(priority string, images ...model.Image) model.Result {
+		s := snap(images...)
+		s.KEV = []string{"CVE-1"}
+		return run(t, s, model.Request{Priority: priority})
+	}
+	for _, p := range []string{"security", "balanced", "size"} {
+		res := try(p, flagged, worse)
+		if res.Pick.Image != "python:worse" || res.RunnersUp[0].Image != "python:flagged" || res.Pick.Score >= res.RunnersUp[0].Score {
+			t.Fatalf("%s: %+v", p, res)
+		}
+		if !strings.Contains(res.Why, "goes ahead of python:flagged (") || res.Tiebreaker != "" {
+			t.Errorf("%s: %s", p, res.Why)
+		}
+	}
+	// A clean image that is far better won on its score.
+	if res := try("security", flagged, small("better", func(i *model.Image) { i.Platforms[0].SizeMB = 10 })); !strings.Contains(res.Why, "points more than the next best, python:flagged") {
+		t.Error(res.Why)
+	}
+	// With nothing else to choose from, it is picked with a warning.
+	if res := try("security", flagged); res.Pick.Image != "python:flagged" || !strings.Contains(strings.Join(res.Warnings, " "), "The pick contains a known-exploited vulnerability") {
+		t.Errorf("%+v", res)
+	}
+}
+
 func TestFallbackIsNotUsedInAttacks(t *testing.T) {
 	attacked := func(tag string, size float64) model.Image {
 		return small(tag, func(i *model.Image) {
@@ -644,8 +674,8 @@ func TestFallbackIsNotUsedInAttacks(t *testing.T) {
 	// max_candidates limits what is shown, not what the advice is based on.
 	s := snap(pick, attacked("bad1", 50), clean)
 	s.KEV = []string{"CVE-1"}
-	res = run(t, s, model.Request{MaxCandidates: 2})
-	if steps = strings.Join(res.NextSteps, " "); len(res.RunnersUp) != 1 || !strings.Contains(steps, "python:clean@") || !strings.Contains(steps, "max_candidates left it out") {
+	res = run(t, s, model.Request{MaxCandidates: 1})
+	if steps = strings.Join(res.NextSteps, " "); len(res.RunnersUp) != 0 || !strings.Contains(steps, "python:clean@") || !strings.Contains(steps, "max_candidates left it out") {
 		t.Errorf("%s", steps)
 	}
 	if _, steps = next(pick); strings.Contains(steps, "If the build") {
