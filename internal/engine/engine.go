@@ -589,10 +589,20 @@ func clamp(v float64) float64         { return max(0, min(1, v)) }
 func days(from, to time.Time) float64 { return math.Floor(to.Sub(from).Hours() / 24) }
 func round(v float64) float64         { return math.Round(v*10) / 10 }
 
-// rank sorts by score. Images within tieMargin of the leader are ordered by
-// glibc first, then size, because the score is not precise enough to split them.
+// attacked reports whether the image has a vulnerability that is being used in
+// attacks. Those with a fix were rejected earlier, so this one has none.
+func attacked(i model.Scored) bool { return len(i.Vulns.KnownExploited) > 0 }
+
+// rank puts every image that is not attacked first, and orders each group by
+// score.
 func rank(in []model.Scored) []model.Scored {
-	left := slices.Clone(in)
+	return append(byScore(slices.DeleteFunc(slices.Clone(in), attacked)),
+		byScore(slices.DeleteFunc(slices.Clone(in), func(i model.Scored) bool { return !attacked(i) }))...)
+}
+
+// byScore sorts by score. Images within tieMargin of the leader are ordered by
+// glibc first, then size, because the score is not precise enough to split them.
+func byScore(left []model.Scored) []model.Scored {
 	sort.Slice(left, func(i, j int) bool {
 		if left[i].Score != left[j].Score {
 			return left[i].Score > left[j].Score
@@ -647,6 +657,7 @@ func summary(pick model.Scored, archs []string, kevRead bool) string {
 
 // tiebreaker explains a pick that the score alone did not decide.
 func tiebreaker(ranked []model.Scored) string {
+	ranked = rivals(ranked)
 	top := 0.0
 	for _, i := range ranked {
 		top = max(top, i.Score)
@@ -663,10 +674,38 @@ func tiebreaker(ranked []model.Scored) string {
 	return fmt.Sprintf("Scores within %.0f points of the best count as a tie, which glibc wins, then the smaller download. That put %s ahead of %s.", tieMargin, ranked[0].Image, strings.Join(tied, ", "))
 }
 
+// rivals are the pick and the images that only the score put behind it.
+func rivals(ranked []model.Scored) []model.Scored {
+	n := 1
+	for n < len(ranked) && attacked(ranked[n]) == attacked(ranked[0]) {
+		n++
+	}
+	return ranked[:n]
+}
+
+// passedOver explains a pick that went ahead of images with about the same score
+// or a better one, because those are being attacked.
+func passedOver(ranked []model.Scored) string {
+	pick := ranked[0]
+	var out []string
+	for _, i := range ranked[len(rivals(ranked)):] {
+		if tie(pick.Score, i.Score) {
+			out = append(out, fmt.Sprintf("%s (%.1f points)", i.Image, i.Score))
+		}
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s (%.1f points) goes ahead of %s, because an image with a vulnerability that is being used in attacks only comes first when nothing else fits.", pick.Image, pick.Score, strings.Join(out, ", "))
+}
+
 // why says in a sentence what put the pick first. It needs every ranked image,
 // including those that MaxCandidates leaves out of the answer.
 func why(ranked []model.Scored, res model.Result) string {
 	pick := ranked[0]
+	if over := passedOver(ranked); over != "" {
+		return strings.TrimSpace(over + " " + res.Tiebreaker)
+	}
 	if res.Tiebreaker != "" {
 		return res.Tiebreaker
 	}
@@ -839,11 +878,11 @@ func warnings(kept []model.Scored, mixed bool, r model.Request) []string {
 	if pick.Supported == "" {
 		out = append(out, "No support end date is published for this image, so it scores 0 for support. Check the project's own support policy.")
 	}
-	if len(pick.Vulns.KnownExploited) > 0 {
+	if attacked(pick) {
 		out = append(out, "The pick contains a known-exploited vulnerability with no fix yet: "+strings.Join(pick.Vulns.KnownExploited, ", ")+".")
 	}
 	for _, i := range kept[1:] {
-		if len(i.Vulns.KnownExploited) > 0 {
+		if attacked(i) {
 			out = append(out, i.Image+" was compared but is not a safe fallback. It contains a known-exploited vulnerability with no fix yet: "+strings.Join(i.Vulns.KnownExploited, ", ")+".")
 		}
 	}
@@ -862,7 +901,7 @@ func nextSteps(ranked []model.Scored, shown int) []string {
 	}
 	const failed = "If the build or tests fail because of the image, "
 	for n, i := range ranked[1:] {
-		if len(i.Vulns.KnownExploited) > 0 {
+		if attacked(i) {
 			continue
 		}
 		step := failed + "try the next one: " + i.Pinned

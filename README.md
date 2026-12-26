@@ -176,7 +176,9 @@ For vulnerabilities, each one adds a penalty: 8 for critical, 3 for high, 1 for 
 
 Vulnerabilities with no fix yet are left out because Debian and Ubuntu list them but Alpine mostly doesn't, so counting them would punish the distributions that tell you more. The answer still shows the totals. So a high score doesn't mean there are no unfixed ones, and the answer says how many of those are critical or high. An image's score depends only on its own facts and the date, not on what it's compared with.
 
-Images within 3 points of each other are a tie. glibc wins a tie, then the smaller download, and the answer says so. If nobody publishes a support date, the image stays in but gets 0 for support and a warning.
+An image with a vulnerability that's being used in attacks and has no fix yet only comes first when nothing else fits, whatever its score. Then the answer warns you.
+
+Otherwise the highest score wins. Images within 3 points of each other are a tie. glibc wins a tie, then the smaller download, and the answer says so. If nobody publishes a support date, the image stays in but gets 0 for support and a warning.
 
 ## Where the facts come from
 
