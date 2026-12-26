@@ -117,6 +117,32 @@ func TestReleaseWithoutDataIsAnError(t *testing.T) {
 	}
 }
 
+// The severity can come from a second record. One that does not exist is fine,
+// but one that cannot be read must not pass for a mild vulnerability.
+func TestUnreadableSeverityIsReported(t *testing.T) {
+	for status, complete := range map[int]bool{http.StatusNotFound: true, http.StatusServiceUnavailable: false} {
+		calls := 0
+		c := server(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/vulns/CVE-2026-1000" {
+				calls++
+				http.Error(w, "no", status)
+				return
+			}
+			fmt.Fprint(w, `{"upstream":["CVE-2026-1000"]}`)
+		})
+		in := map[string]match{"DEBIAN-CVE-2026-1000": {Modified: "1", Packages: []int{0}}}
+		for range 2 {
+			if _, err := c.details(context.Background(), in, []model.Package{{Ecosystem: "Debian:13", Name: "p"}}); (err == nil) != complete {
+				t.Errorf("%d: %v", status, err)
+			}
+		}
+		// That there is no such record is saved, so it also holds offline.
+		if complete && calls != 1 {
+			t.Errorf("%d: asked %d times", status, calls)
+		}
+	}
+}
+
 func TestRecordKinds(t *testing.T) {
 	recs := map[string]string{
 		"ALSA-1":               `{"upstream":["CVE-2026-1000","CVE-2026-2000"],"affected":[{"package":{"name":"p","ecosystem":"E"},"ranges":[{"events":[{"fixed":"2"}]}]}]}`,

@@ -79,7 +79,9 @@ func list(s string) []string {
 var (
 	prerelease = regexp.MustCompile(`(^|[-.])(rc|alpha|beta|ea|preview|nightly|snapshot|unstable|testing|canary|dev|develop|experimental|edge|milestone)([-.]?\d|[-.]|$)|\d(a|b|rc)\d|-M\d`)
 	versionTag = regexp.MustCompile(`^v?(\d+(?:\.\d+){0,3})(?:-(.+))?$`)
-	digits     = regexp.MustCompile(`^\d+(\.\d+)*$`)
+	// Java's tags have a build number, as in 25.0.1_8-jdk.
+	number = regexp.MustCompile(`^v?(\d+(?:\.\d+)*)(?:[-_]|$)`)
+	digits = regexp.MustCompile(`^\d+(\.\d+)*$`)
 	// Words in a tag that name the distribution rather than a different product.
 	distro = regexp.MustCompile(`^(alpine|debian|ubuntu|fedora|centos|rocky(linux)?|alma(linux)?|oracle(linux)?|ol|ubi|al|amazonlinux|photon|wolfi|windowsservercore|nanoserver|ltsc|sid|forky|trixie|bookworm|bullseye|buster|resolute|questing|plucky|noble|jammy|focal)[\d.]*$`)
 	small  = regexp.MustCompile(`^(slim|minimal|alpine[\d.]*)$`)
@@ -118,6 +120,28 @@ func WithoutDistribution(name string) string {
 	return v
 }
 
+// systems are the distributions that can be checked, by the word in a tag.
+var systems = map[string]*regexp.Regexp{
+	"alpine":    regexp.MustCompile(`^alpine[\d.]*$`),
+	"debian":    regexp.MustCompile(`^(debian[\d.]*|forky|trixie|bookworm|bullseye|buster)$`),
+	"ubuntu":    regexp.MustCompile(`^(ubuntu[\d.]*|resolute|questing|plucky|noble|jammy|focal)$`),
+	"rocky":     regexp.MustCompile(`^rocky(linux)?[\d.]*$`),
+	"almalinux": regexp.MustCompile(`^alma(linux)?[\d.]*$`),
+}
+
+// Distribution is the distribution that a tag names, or "" when it names none
+// that can be checked.
+func Distribution(tag string) string {
+	for _, w := range strings.Split(tag, "-") {
+		for name, re := range systems {
+			if re.MatchString(w) {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
 type candidate struct {
 	img     model.Image
 	flavour string
@@ -125,6 +149,7 @@ type candidate struct {
 }
 
 // Select picks one build for each supported release line, variant and flavour.
+// The builds on other distribution releases become its alternatives.
 // It returns them with the family's release lines, adding a line without a
 // support date for each one that cycles does not know.
 func Select(family string, builds []Build, cycles []model.Cycle, today string) ([]model.Image, []model.Cycle, string) {
@@ -170,7 +195,7 @@ func Select(family string, builds []Build, cycles []model.Cycle, today string) (
 		if c.img.Tag == "" {
 			continue
 		}
-		c.img.Version = line
+		c.img.Version, c.img.Patch = line, patchOf(b.Tags, line)
 		for v := range names {
 			c.img.VariantNames = append(c.img.VariantNames, v)
 		}
@@ -216,7 +241,7 @@ func Select(family string, builds []Build, cycles []model.Cycle, today string) (
 		def = all[0].img.Variant
 	}
 
-	best := map[string]candidate{}
+	best, others := map[string]candidate{}, map[string][]candidate{}
 	for _, c := range all {
 		if known[c.img.Version].Over(today) {
 			continue
@@ -224,15 +249,35 @@ func Select(family string, builds []Build, cycles []model.Cycle, today string) (
 		k := c.img.Version + "|" + c.img.Variant + "|" + c.flavour
 		o, ok := best[k]
 		if !ok || (c.img.Version != "" && len(c.img.Tag) < len(o.img.Tag)) || (c.img.Version == "" && c.latest && !o.latest) {
-			best[k] = c
+			best[k], c = c, o
+		}
+		if ok {
+			others[k] = append(others[k], c)
 		}
 	}
 	out := make([]model.Image, 0, len(best))
-	for _, c := range best {
+	for k, c := range best {
+		for _, o := range others[k] {
+			if Distribution(o.img.Tag) != "" {
+				c.img.Alternatives = append(c.img.Alternatives, o.img)
+			}
+		}
 		out = append(out, c.img)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Tag < out[j].Tag })
 	return out, cycles, def
+}
+
+// patchOf is the most exact version among the tags of a release line, or "" when
+// they give nothing beyond the line itself.
+func patchOf(tags []string, line string) string {
+	out := ""
+	for _, t := range tags {
+		if m := number.FindStringSubmatch(t); line != "" && m != nil && strings.HasPrefix(m[1], line+".") && len(m[1]) > len(out) {
+			out = m[1]
+		}
+	}
+	return out
 }
 
 // lineOf finds the release line of a build: the most specific known one, or

@@ -43,7 +43,7 @@ func TestEmptyListsAreErrors(t *testing.T) {
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, body) }))
 		defer s.Close()
 		c := livetest.New(t).Client(t.TempDir())
-		c.KEVURL, c.SupportURL, c.LibraryURL = s.URL, s.URL, s.URL
+		c.KEVURLs, c.SupportURL, c.LibraryURL = []string{s.URL, s.URL}, s.URL, s.URL
 		_, _, e1 := c.KEV(context.Background())
 		_, _, e2 := c.Support(context.Background())
 		_, _, e3 := c.Library(context.Background())

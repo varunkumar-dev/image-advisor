@@ -62,13 +62,12 @@ func TestWorkedExample(t *testing.T) {
 		}
 		return out
 	}
-	// Alpine and Debian together: only vulnerabilities with a fix count.
 	res := run(t, s, model.Request{})
 	if got := order(res); got != "3.13-slim 81.5 3.13-alpine 78.6 3.13 66.3 " {
 		t.Fatal(got)
 	}
-	// Debian alone: the ones without a fix count for a quarter.
-	if got := order(run(t, s, model.Request{Libc: "glibc"})); got != "3.13-slim 67.9 3.13 45.6 " {
+	// What an image is compared with does not change its score.
+	if got := order(run(t, s, model.Request{Libc: "glibc"})); got != "3.13-slim 81.5 3.13 66.3 " {
 		t.Fatal(got)
 	}
 	if got := rejected(res, "python:3.8-slim"); got != "support" {
@@ -76,7 +75,7 @@ func TestWorkedExample(t *testing.T) {
 	}
 	for _, i := range s.Images {
 		if i.Tag == "3.8-slim" {
-			if got := score(i, s, []string{"amd64"}, presets["security"], unfixedWeight, asOf).Score; got != 23.7 {
+			if got := score(i, s, []string{"amd64"}, presets["security"], asOf).Score; got != 24.8 {
 				t.Fatalf("3.8-slim would score %v", got)
 			}
 		}
@@ -232,7 +231,7 @@ func TestWhy(t *testing.T) {
 		}
 	}
 	s := load(t)
-	const clear = "python:3.13-slim scored 22.3 points more than the next best, python:3.13, mainly because its vulnerabilities cost it fewer points."
+	const clear = "python:3.13-slim scored 15.2 points more than the next best, python:3.13, mainly because its vulnerabilities cost it fewer points."
 	check(run(t, s, model.Request{Libc: "glibc"}), clear)
 	// Images left out of the answer were still compared.
 	check(run(t, s, model.Request{Libc: "glibc", MaxCandidates: 1}), clear)
@@ -430,7 +429,7 @@ func TestUnfixedVulnerabilitiesAcrossDistributions(t *testing.T) {
 		t.Fatal("3.13-slim is missing")
 		return 0
 	}
-	if got := security(snap(debian, full)); got != 56.9 { // penalty (8+3)/4
+	if got := security(snap(debian, full)); got != 60 {
 		t.Errorf("same distribution: %v", got)
 	}
 	if got := security(snap(debian, alpine)); got != 60 {
@@ -466,5 +465,36 @@ func TestSplitVersion(t *testing.T) {
 		if got != want {
 			t.Errorf("%q: got %q, want %q", name, got, want)
 		}
+	}
+}
+
+func TestExactVersion(t *testing.T) {
+	patch := func(p string) model.Snapshot { return snap(small("3.13", func(i *model.Image) { i.Patch = p })) }
+	res := run(t, patch("3.13.9"), model.Request{Version: "3.13.2"})
+	if res.Pick != nil || !strings.Contains(res.Message, "hold 3.13.9, not 3.13.2") || !strings.Contains(res.Message, "Ask for version 3.13 ") {
+		t.Fatalf("%+v", res)
+	}
+	for _, v := range []string{"3", "3.13", "3.13.9"} {
+		if res := run(t, patch("3.13.9"), model.Request{Version: v}); res.Pick == nil || res.Pick.Version != "3.13.9" || len(res.Warnings) != 0 {
+			t.Errorf("%s: %+v", v, res)
+		}
+	}
+	// Some images do not say which patch they hold.
+	if res := run(t, patch(""), model.Request{Version: "3.13.2"}); res.Pick == nil || !strings.Contains(strings.Join(res.Warnings, " "), "check that it holds 3.13.2") {
+		t.Errorf("%+v", res)
+	}
+}
+
+func TestExploitedOnEitherPlatformIsShown(t *testing.T) {
+	i := small("x", func(i *model.Image) {
+		i.Platforms[0].Vulns = []model.Vuln{{ID: "CVE-1", Severity: "LOW"}}
+		i.Platforms = append(i.Platforms, model.Platform{Arch: "arm64", Digest: "sha256:arm64", SizeMB: 40, Created: "2026-12-20",
+			Vulns: []model.Vuln{{ID: "CVE-2", Severity: "CRITICAL"}, {ID: "CVE-3", Severity: "CRITICAL", Fixable: true}}})
+	})
+	s := snap(i)
+	s.KEV = []string{"CVE-1", "CVE-2"}
+	res := run(t, s, model.Request{Arch: []string{"amd64", "arm64"}})
+	if got := res.Pick.Vulns; !reflect.DeepEqual(got.KnownExploited, []string{"CVE-1", "CVE-2"}) || got.Total != 2 {
+		t.Fatalf("%+v", got)
 	}
 }
