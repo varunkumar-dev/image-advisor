@@ -151,7 +151,7 @@ func New(t testing.TB) *World {
 	})
 	handle("osv details", "/v1/vulns/", func(rw http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(rw, `{"id":%q,`, strings.TrimPrefix(r.URL.Path, "/v1/vulns/"))
-		fmt.Fprint(rw, `"upstream":["CVE-2026-1000"],"severity":[{"score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"}],"affected":[{"package":{"name":"openssl","ecosystem":"Debian:13"},"ranges":[{"events":[{"introduced":"0"},{"fixed":"9"}]}]}]}`)
+		fmt.Fprint(rw, `"upstream":["CVE-2026-1000"],"severity":[{"score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"}],"affected":[{"package":{"name":"openssl","ecosystem":"Debian:13"},"ranges":[{"events":[{"introduced":"0"},{"fixed":"9"}]}]},{"package":{"name":"github.com/Masterminds/goutils","ecosystem":"Go"}}]}`)
 	})
 	s := httptest.NewServer(mux)
 	t.Cleanup(s.Close)

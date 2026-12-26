@@ -97,8 +97,9 @@ type offlineKey struct{}
 func Offline(ctx context.Context) context.Context { return context.WithValue(ctx, offlineKey{}, true) }
 
 // Get returns saved data younger than ttl, or fetches it. When the fetch fails
-// it returns the older data, marked as stale. A fetch carries on after ctx
-// ends, so that a slow one is ready for the next request.
+// it returns the older data, marked as stale. A fetch that has
+// started carries on after ctx ends, so that a slow one is ready for the next
+// request.
 func (c *Cache) Get(ctx context.Context, key string, ttl time.Duration, fetch func(context.Context) ([]byte, error)) ([]byte, Info, error) {
 	h := sha256.Sum256([]byte("v1/" + key))
 	name := hex.EncodeToString(h[:])
@@ -112,6 +113,13 @@ func (c *Cache) Get(ctx context.Context, key string, ttl time.Duration, fetch fu
 			return nil, Info{}, ErrOffline
 		}
 		return old, Info{At: at, Stale: true}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		// Nobody waits for the answer any more, so nothing new is started.
+		if found {
+			return old, Info{At: at, Stale: true}, nil
+		}
+		return nil, Info{}, err
 	}
 	done := c.group.DoChan(key, func() (any, error) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fetchTimeout)

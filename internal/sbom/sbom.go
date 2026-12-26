@@ -4,6 +4,7 @@ package sbom
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -64,9 +65,6 @@ func Parse(b []byte) (Contents, error) {
 				// A vendor can ship its own package, which the distribution does
 				// not look after.
 				systemIDs[p.ID] = byDistribution.MatchString(p.Supplier + p.Originator)
-				if out.OS == "" {
-					out.OS, out.OSVersion = distribution(u)
-				}
 			case languages[u.Type] != "":
 				language[p.ID] = u
 				// These programs carry their own full package list; others do not.
@@ -77,12 +75,15 @@ func Parse(b []byte) (Contents, error) {
 		}
 	}
 
-	eco := ""
+	eco, mixed := "", false
+	out.OS, out.OSVersion, mixed = base(system)
 	switch {
 	case len(system) == 0 && len(language) > 0 && !other:
 		out.OS, out.Libc = "scratch", "none"
 	case len(system) == 0:
 		out.Problem = "its Linux distribution is not recognised"
+	case mixed:
+		out.Problem = "its contents list names packages of more than one Linux distribution release"
 	default:
 		if eco = ecosystem(out.OS, out.OSVersion); eco == "" {
 			out.Problem = strings.TrimSpace(fmt.Sprintf("there is no reliable public vulnerability data for %s %s", out.OS, out.OSVersion))
@@ -164,6 +165,23 @@ func ownedBySystem(rels []relationship, system map[string]bool) map[string]bool 
 		}
 	}
 	return owned
+}
+
+// base finds the distribution release that the packages are from, whatever their
+// order. mixed is true when they do not agree, because each release needs its own
+// vulnerability data. A package that names no release goes along with the others.
+func base(system map[string]packageurl.PackageURL) (name, version string, mixed bool) {
+	for _, id := range slices.Sorted(maps.Keys(system)) {
+		n, v := distribution(system[id])
+		switch {
+		case n == "":
+		case name == "" || n == name && version == "":
+			name, version = n, v
+		case n != name || v != "" && v != version && (ecosystem(n, v) != ecosystem(name, version) || ecosystem(n, v) == ""):
+			mixed = true
+		}
+	}
+	return name, version, mixed
 }
 
 // distribution reads os_name and os_version, as Docker writes them, or distro,
