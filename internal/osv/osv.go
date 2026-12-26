@@ -22,6 +22,8 @@ import (
 	gocvss31 "github.com/pandatix/go-cvss/31"
 	gocvss40 "github.com/pandatix/go-cvss/40"
 
+	"github.com/google/osv-scalibr/semantic"
+
 	"github.com/varunkumar-dev/image-advisor/internal/cache"
 	"github.com/varunkumar-dev/image-advisor/internal/model"
 )
@@ -152,8 +154,8 @@ func (c *Client) Vulns(ctx context.Context, pkgs []model.Package) (found []model
 			return nil, false, info, fmt.Errorf("%w for %s", ErrNoData, p.Ecosystem)
 		}
 	}
-	found, err = c.details(ctx, ids, pkgs)
-	return found, err == nil, info, nil
+	found, used, err := c.details(ctx, ids, pkgs)
+	return found, err == nil, info.Oldest(used), nil
 }
 
 func (c *Client) matches(ctx context.Context, pkgs []model.Package) (map[string]match, error) {
@@ -238,14 +240,16 @@ type record struct {
 			} `json:"cves_map"`
 		} `json:"database_specific"`
 		Ranges []struct {
+			Type   string              `json:"type"`
 			Events []map[string]string `json:"events"`
 		} `json:"ranges"`
 	} `json:"affected"`
 }
 
 // details reads the matched records, several at a time, and merges the ones
-// about the same CVE. Withdrawn records are left out.
-func (c *Client) details(ctx context.Context, ids map[string]match, pkgs []model.Package) ([]model.Vuln, error) {
+// about the same CVE. Withdrawn records are left out. info covers the records that
+// can change; the matched ones are saved for each time they were modified.
+func (c *Client) details(ctx context.Context, ids map[string]match, pkgs []model.Package) (found []model.Vuln, info cache.Info, err error) {
 	var (
 		mu   sync.Mutex
 		wg   sync.WaitGroup
@@ -259,9 +263,10 @@ func (c *Client) details(ctx context.Context, ids map[string]match, pkgs []model
 			defer wg.Done()
 			slot <- struct{}{}
 			defer func() { <-slot }()
-			vs, err := c.vulns(ctx, id, m, pkgs)
+			vs, used, err := c.vulns(ctx, id, m, pkgs)
 			mu.Lock()
 			defer mu.Unlock()
+			info = info.Oldest(used)
 			if err != nil {
 				errs = append(errs, err)
 			}
@@ -282,20 +287,20 @@ func (c *Client) details(ctx context.Context, ids map[string]match, pkgs []model
 		out = append(out, v)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out, errors.Join(errs...)
+	return out, info, errors.Join(errs...)
 }
 
 var severityRank = map[string]int{"LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
 
 // vulns turns one record into the vulnerabilities it is about. An advisory of
 // Rocky Linux, AlmaLinux or Ubuntu can cover many.
-func (c *Client) vulns(ctx context.Context, id string, m match, pkgs []model.Package) ([]model.Vuln, error) {
+func (c *Client) vulns(ctx context.Context, id string, m match, pkgs []model.Package) (out []model.Vuln, info cache.Info, err error) {
 	var r record
-	if err := c.get(ctx, id, m.Modified, cache.Forever, &r); err != nil {
-		return []model.Vuln{{ID: CVE(id), Severity: "UNKNOWN"}}, err
+	if _, err := c.get(ctx, id, m.Modified, cache.Forever, &r); err != nil {
+		return []model.Vuln{{ID: CVE(id), Severity: "UNKNOWN"}}, info, err
 	}
 	if r.Withdrawn != "" {
-		return nil, nil
+		return nil, info, nil
 	}
 	ids := []string{CVE(id)}
 	if !strings.HasPrefix(ids[0], "CVE-") {
@@ -309,7 +314,7 @@ func (c *Client) vulns(ctx context.Context, id string, m match, pkgs []model.Pac
 		case len(cves) > 0:
 			ids = cves
 		case bugfix.MatchString(id):
-			return nil, nil
+			return nil, info, nil
 		}
 	}
 	fixable := len(m.Packages) > 0
@@ -317,13 +322,12 @@ func (c *Client) vulns(ctx context.Context, id string, m match, pkgs []model.Pac
 		fixable = fixable && hasFix(r, pkgs[n])
 	}
 	if out, ok := noticeVulns(r, m, pkgs, fixable); ok {
-		return out, nil
+		return out, info, nil
 	}
 	own := rating(r, m, pkgs)
 	if own == "" {
 		own = severity(r)
 	}
-	var out []model.Vuln
 	var failed []error
 	for _, cve := range ids {
 		v := model.Vuln{ID: cve, Severity: own, Fixable: fixable}
@@ -332,15 +336,19 @@ func (c *Client) vulns(ctx context.Context, id string, m match, pkgs []model.Pac
 			// missing CVE record just means the severity stays as it is, but one
 			// that cannot be read could be worse than it looks.
 			var up record
-			if err := c.get(ctx, cve, "", upstreamTTL, &up); err != nil {
+			used, err := c.get(ctx, cve, "", upstreamTTL, &up)
+			if err != nil {
 				failed = append(failed, err)
-			} else if s := severity(up); s != "UNKNOWN" {
+				continue
+			}
+			info = info.Oldest(used)
+			if s := severity(up); s != "UNKNOWN" {
 				v.Severity = s
 			}
 		}
 		out = append(out, v)
 	}
-	return out, errors.Join(failed...)
+	return out, info, errors.Join(failed...)
 }
 
 // noticeVulns reads the CVEs that an Ubuntu security notice gives for the matched
@@ -404,8 +412,8 @@ func rating(r record, m match, pkgs []model.Package) string {
 // get reads one record. Records are saved per modification date, so a changed
 // one is read again. The number in the key goes up when the fields that are kept
 // change.
-func (c *Client) get(ctx context.Context, id, modified string, ttl time.Duration, r *record) error {
-	b, _, err := c.Cache.Get(ctx, "osv/record/2/"+id+"@"+modified, ttl, func(ctx context.Context) ([]byte, error) {
+func (c *Client) get(ctx context.Context, id, modified string, ttl time.Duration, r *record) (cache.Info, error) {
+	b, info, err := c.Cache.Get(ctx, "osv/record/3/"+id+"@"+modified, ttl, func(ctx context.Context) ([]byte, error) {
 		var full record
 		err := c.do(ctx, http.MethodGet, "/v1/vulns/"+url.PathEscape(id), nil, &full)
 		if err != nil && !(ttl == upstreamTTL && errors.Is(err, errNotFound)) { // many CVEs have no record of their own
@@ -414,28 +422,113 @@ func (c *Client) get(ctx context.Context, id, modified string, ttl time.Duration
 		return json.Marshal(full) // only the fields used here
 	})
 	if err != nil {
-		return err
+		return info, err
 	}
-	return json.Unmarshal(b, r)
+	return info, json.Unmarshal(b, r)
 }
 
+// span is a run of affected versions. It ends before the version with the fix, or
+// with the last affected one, or not at all when end is empty.
+type span struct {
+	start, end string
+	fixed      bool
+}
+
+// hasFix reports whether a later version has the fix for the installed one. A
+// vulnerability can come back after it was fixed, so an old fix does not count.
 func hasFix(r record, p model.Package) bool {
 	if strings.HasPrefix(p.Ecosystem, paid) {
 		return false
 	}
+	var spans []span
 	for _, a := range r.Affected {
 		if a.Package.Name != p.Name || a.Package.Ecosystem != p.Ecosystem {
 			continue
 		}
 		for _, rg := range a.Ranges {
-			for _, e := range rg.Events {
-				if e["fixed"] != "" {
-					return true
-				}
+			if rg.Type != "GIT" { // commits, not versions
+				spans = append(spans, spansOf(rg.Events, p.Ecosystem)...)
 			}
 		}
 	}
-	return false
+	fixed := func(s span) bool { return s.fixed }
+	if len(spans) == 0 || !slices.ContainsFunc(spans, fixed) {
+		return false
+	}
+	if !slices.ContainsFunc(spans, func(s span) bool { return !fixed(s) }) {
+		return true
+	}
+	in := false
+	for _, s := range spans {
+		from, ok1 := compare(s.start, p.Version, p.Ecosystem)
+		to, ok2 := 1, true
+		if s.end != "" {
+			to, ok2 = compare(s.end, p.Version, p.Ecosystem)
+		}
+		if !ok1 || !ok2 {
+			// Not knowing must not make the image look better.
+			return true
+		}
+		if from <= 0 && (to > 0 || to == 0 && !s.fixed) {
+			if !s.fixed {
+				return false
+			}
+			in = true
+		}
+	}
+	return in
+}
+
+// spansOf turns the events of a range into spans. OSV does not promise an order.
+func spansOf(events []map[string]string, ecosystem string) []span {
+	type event struct{ kind, version string }
+	var in []event
+	for _, e := range events {
+		for _, kind := range []string{"introduced", "fixed", "last_affected"} {
+			if v := e[kind]; v != "" {
+				in = append(in, event{kind, v})
+			}
+		}
+	}
+	slices.SortStableFunc(in, func(a, b event) int {
+		n, _ := compare(a.version, b.version, ecosystem)
+		return n
+	})
+	var out []span
+	start, open := "0", len(in) > 0 && in[0].kind != "introduced"
+	for _, e := range in {
+		switch {
+		case e.kind == "introduced" && !open:
+			start, open = e.version, true
+		case e.kind == "fixed" && open:
+			out, open = append(out, span{start, e.version, true}), false
+		case e.kind == "last_affected" && open:
+			out, open = append(out, span{start, e.version, false}), false
+		}
+	}
+	if open {
+		out = append(out, span{start, "", false})
+	}
+	return out
+}
+
+// compare orders two versions the way their ecosystem does. ok is false when it
+// cannot tell. OSV writes "0" for the time before every version.
+func compare(a, b, ecosystem string) (n int, ok bool) {
+	switch {
+	case a == b:
+		return 0, true
+	case a == "0":
+		return -1, true
+	case b == "0":
+		return 1, true
+	}
+	v, err := semantic.Parse(a, ecosystem)
+	if err != nil {
+		return 0, false
+	}
+	n, err = v.CompareStr(b)
+	return n, err == nil
 }
 
 // CVE returns the CVE number inside a distribution record ID, or the ID itself.

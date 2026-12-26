@@ -75,8 +75,7 @@ func TestTextAnswer(t *testing.T) {
 	if !regexp.MustCompile(`^FROM python:3\.13-slim@sha256:[0-9a-f]{64}\n\npython:3\.13-slim .+\.\npython:3\.13-slim has .+\.\n\nIMAGE `).MatchString(out) {
 		t.Errorf("unexpected layout:\n%s", out)
 	}
-	// The reason is only for people reading the text.
-	if js, err := cli(t, append(args, "--json")...); err != nil || strings.Contains(js, `"Why"`) || strings.Contains(js, `"why"`) {
+	if js, err := cli(t, append(args, "--json")...); err != nil || !strings.Contains(js, `"why": "python:3.13-slim is`) || !strings.Contains(js, `"os_supported_until": "2099-06-30"`) {
 		t.Errorf("%v\n%s", err, js)
 	}
 }

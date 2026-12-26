@@ -96,14 +96,22 @@ func (a *Advisor) Recommend(ctx context.Context, req model.Request) (model.Resul
 		return model.Result{}, err
 	}
 	r = engine.WithVersion(s, r, asOf)
+	s.Images = engine.ExactTags(s.Images, r)
 	var notes []string
+	var skipped []model.Image
 	if !s.Families[r.Family].Deprecated {
-		notes = append(notes, a.lookInside(ctx, &s, r, support, asOf, ev)...)
+		notes, skipped = a.lookInside(ctx, &s, r, support, asOf, ev)
 	}
 	s.CheckedAt = a.Now().UTC().Format(time.RFC3339)
 	res, err := engine.Recommend(s, r, asOf)
 	if err != nil {
 		return res, err
+	}
+	if res.Pick == nil {
+		// Nothing fits so far, which is not the same as nothing fitting.
+		for _, i := range skipped {
+			res.Rejected = append(res.Rejected, model.Rejected{Image: i.Ref(), Filter: "cannot-check", Reason: "it was not looked at, because one request only compares so many images"})
+		}
 	}
 	// Every other version and variant would be listed here; other_variants and
 	// the message already cover them.
@@ -213,17 +221,20 @@ func (a *Advisor) describe(ctx context.Context, family string, asOf time.Time, e
 
 // lookInside fills in the images that could be recommended. An image that
 // cannot be checked is listed as unsupported.
-func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Request, support map[string][]model.Cycle, asOf time.Time, ev *evidence) []string {
-	var notes []string
+func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Request, support map[string][]model.Cycle, asOf time.Time, ev *evidence) (notes []string, skipped []model.Image) {
 	todo := engine.Candidates(*s, r, asOf)
 	if len(todo) > maxLookups {
 		notes = append(notes, fmt.Sprintf("%d images fit the request; the first %d were compared, newest version first. Set version to narrow it down.", len(todo), maxLookups))
-		skipped := map[string]bool{}
-		for _, i := range todo[maxLookups:] {
-			skipped[i.Tag] = true
-		}
-		s.Images = slices.DeleteFunc(s.Images, func(i model.Image) bool { return skipped[i.Tag] })
+		skipped = append(skipped, todo[maxLookups:]...)
+		s.Images = slices.DeleteFunc(s.Images, func(i model.Image) bool {
+			return slices.ContainsFunc(skipped, func(o model.Image) bool { return o.Tag == i.Tag })
+		})
 		todo = todo[:maxLookups]
+	}
+	for _, i := range todo {
+		if !slices.ContainsFunc(s.Images, func(o model.Image) bool { return o.Tag == i.Tag }) {
+			s.Images = append(s.Images, i)
+		}
 	}
 
 	report, _ := ctx.Value(progressKey{}).(func(done, total int))
@@ -258,27 +269,28 @@ func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Req
 
 	// Another distribution release can fit where the usual one does not.
 	var others []model.Image
-	skipped := 0
+	left := 0
 	for n, img := range todo {
-		if o := results[n]; o.err != nil || (o.problem == "" && !engine.WrongDistribution(img, r)) {
+		if o := results[n]; ctx.Err() != nil || (o.err == nil && o.problem == "" && engine.Fits(img, *s, r, asOf)) {
 			continue
 		}
 		fits := engine.Alternatives(*s, img, r, asOf)
 		take := min(len(fits), maxOthers, maxLookups-len(todo)-len(others))
 		others = append(others, fits[:take]...)
-		skipped += len(fits) - take
+		left += len(fits) - take
+		skipped = append(skipped, fits[take:]...)
 	}
 	if len(others) > 0 {
 		s.Images = append(s.Images, others...)
 		settle(others, a.look(ctx, others, r.Arch, support, asOf, ev, len(todo), report))
 	}
-	if skipped > 0 {
-		notes = append(notes, fmt.Sprintf("%d more builds on other distribution releases might fit, but were not compared.", skipped))
+	if left > 0 {
+		notes = append(notes, fmt.Sprintf("%d more builds on other distribution releases might fit, but were not compared.", left))
 	}
 	if failed > 0 {
 		notes = append(notes, fmt.Sprintf("%d of %d images could not be looked up and were left out; see rejected.", failed, len(todo)+len(others)))
 	}
-	return notes
+	return notes, skipped
 }
 
 // outcome says why an image cannot be recommended: it has a problem of its own,
@@ -390,6 +402,9 @@ func (a *Advisor) fill(ctx context.Context, img *model.Image, archs []string, su
 		systems, versions, libcs = append(systems, c.OS), append(versions, c.OSVersion), append(libcs, c.Libc)
 		img.HasShell = img.HasShell && c.HasShell
 		line := official.Line(c.OSVersion, support[distributions[c.OS]])
+		if line.EOL != "" && (img.OSEOL == "" || line.EOL < img.OSEOL) {
+			img.OSEOL = line.EOL
+		}
 		img.OSEnded = img.OSEnded || line.Over(asOf.Format("2006-01-02"))
 	}
 	img.OS, img.OSVersion, img.Libc = each(systems), each(versions), each(libcs)

@@ -57,13 +57,17 @@ type Image struct {
 	OSVersion    string   `json:"os_version"`
 	// OSEnded marks a distribution release that is out of support, so its
 	// vulnerability data is no longer complete.
-	OSEnded   bool       `json:"os_ended,omitempty"`
+	OSEnded bool `json:"os_ended,omitempty"`
+	// OSEOL is when support for that release ends, or empty when that is unknown.
+	OSEOL     string     `json:"os_eol,omitempty"`
 	Libc      string     `json:"libc"` // glibc or musl
 	HasShell  bool       `json:"has_shell"`
 	Publisher string     `json:"publisher"` // official, verified or community
 	Platforms []Platform `json:"platforms"`
 	// Alternatives are the same thing built on other distribution releases.
 	Alternatives []Image `json:"-"`
+	// ExactTag is a tag for the same build that names its Patch.
+	ExactTag string `json:"-"`
 }
 
 // Ref is the image name with its tag.
@@ -117,9 +121,10 @@ type Request struct {
 // Result is the answer to a Request.
 type Result struct {
 	UseCase       string     `json:"use_case"`
-	Summary       string     `json:"summary,omitempty"`    // the pick's vulnerabilities in words
-	Tiebreaker    string     `json:"tiebreaker,omitempty"` // set when scores were too close to decide
-	Why           string     `json:"-"`                    // why the pick won, for the command line only
+	Arch          []string   `json:"arch"`              // processor types that were checked
+	Summary       string     `json:"summary,omitempty"` // the pick's vulnerabilities in words
+	Why           string     `json:"why,omitempty"`     // why the pick won
+	Tiebreaker    string     `json:"-"`                 // set when scores were too close to decide; Why repeats it
 	Pick          *Scored    `json:"pick,omitempty"`
 	RunnersUp     []Scored   `json:"runners_up"`
 	OtherCompared []Scored   `json:"other_compared"`
@@ -133,19 +138,21 @@ type Result struct {
 
 // Scored is an image that passed every filter.
 type Scored struct {
-	Image     string      `json:"image"`
-	Pinned    string      `json:"pinned"`
-	Version   string      `json:"version,omitempty"`
-	Variant   string      `json:"variant"`
-	OS        string      `json:"os"`
-	Libc      string      `json:"libc"`
-	HasShell  bool        `json:"has_shell"`
-	SizeMB    float64     `json:"size_mb"`
-	Rebuilt   string      `json:"rebuilt"`
-	Supported string      `json:"supported_until,omitempty"`
-	Score     float64     `json:"score"`
-	Breakdown Breakdown   `json:"breakdown"`
-	Vulns     VulnSummary `json:"vulnerabilities"`
+	Image     string  `json:"image"`
+	Pinned    string  `json:"pinned"`
+	Version   string  `json:"version,omitempty"`
+	Variant   string  `json:"variant"`
+	OS        string  `json:"os"`
+	Libc      string  `json:"libc"`
+	HasShell  bool    `json:"has_shell"`
+	SizeMB    float64 `json:"size_mb"`
+	Rebuilt   string  `json:"rebuilt"`
+	Supported string  `json:"supported_until,omitempty"`
+	// OSSupported is the same for the Linux distribution underneath.
+	OSSupported string      `json:"os_supported_until,omitempty"`
+	Score       float64     `json:"score"`
+	Breakdown   Breakdown   `json:"breakdown"`
+	Vulns       VulnSummary `json:"vulnerabilities"`
 }
 
 // Breakdown shows the points for each category.
@@ -157,13 +164,37 @@ type Breakdown struct {
 	Size     float64 `json:"size"`
 }
 
-// VulnSummary counts the vulnerabilities behind a score. With several processor
-// types, the counts are those of the worst one, and KnownExploited covers all.
+// VulnCount counts vulnerabilities.
+type VulnCount struct {
+	Total           int `json:"total"`
+	Fixable         int `json:"fixable"`
+	FixableCritHigh int `json:"fixable_critical_high"`
+	UnfixedCritHigh int `json:"unfixed_critical_high"`
+}
+
+// Add counts one more.
+func (c *VulnCount) Add(v Vuln) {
+	severe := v.Severity == "CRITICAL" || v.Severity == "HIGH"
+	c.Total++
+	switch {
+	case v.Fixable && severe:
+		c.Fixable++
+		c.FixableCritHigh++
+	case v.Fixable:
+		c.Fixable++
+	case severe:
+		c.UnfixedCritHigh++
+	}
+}
+
+// VulnSummary covers every requested processor type. One that is in several of
+// them counts once.
 type VulnSummary struct {
-	Total           int      `json:"total"`
-	Fixable         int      `json:"fixable"`
-	FixableCritHigh int      `json:"fixable_critical_high"`
-	KnownExploited  []string `json:"known_exploited"`
+	VulnCount
+	KnownExploited []string `json:"known_exploited"`
+	// ByArch and ScoredArch are left out when there is only one processor type.
+	ByArch     map[string]VulnCount `json:"by_arch,omitempty"`
+	ScoredArch string               `json:"scored_arch,omitempty"` // the worst one, which the score is based on
 }
 
 // Rejected is an image removed by a filter.
