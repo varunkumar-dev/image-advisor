@@ -1,0 +1,16 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.varunkumar-dev/image-advisor",
+  "title": "Image Advisor",
+  "description": "Choose Docker base images using vulnerability, size, freshness and support data.",
+  "repository": { "url": "https://github.com/varunkumar-dev/image-advisor", "source": "github" },
+  "version": "set by .github/make-bundle.sh",
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "set by .github/make-bundle.sh",
+      "fileSha256": "set by .github/make-bundle.sh",
+      "transport": { "type": "stdio" }
+    }
+  ]
+}

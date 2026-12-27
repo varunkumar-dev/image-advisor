@@ -70,12 +70,13 @@ jobs:
         env:
           GORELEASER_CURRENT_TAG: ${{ inputs.version }}
       - run: .github/check-downloads.sh
+      - run: .github/make-bundle.sh
       - name: Make the draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir "$RUNNER_TEMP/checked"
-          cp dist/checksums.txt dist/*.tar.gz dist/*.zip "$RUNNER_TEMP/checked"
+          cp dist/checksums.txt dist/*.tar.gz dist/*.zip dist/image-advisor.mcpb dist/server.json "$RUNNER_TEMP/checked"
           prerelease=false
           if [[ "$VERSION" == *-* ]]; then prerelease=true; fi
           gh release create "$VERSION" "$RUNNER_TEMP"/checked/* --draft --target "$GITHUB_SHA" --generate-notes --title "$VERSION" --prerelease="$prerelease"

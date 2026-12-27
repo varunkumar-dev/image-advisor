@@ -1,0 +1,25 @@
+{
+  "manifest_version": "0.3",
+  "name": "image-advisor",
+  "display_name": "Image Advisor",
+  "version": "set by .github/make-bundle.sh",
+  "description": "Choose Docker base images using vulnerability, size, freshness and support data.",
+  "author": { "name": "Varun Kumar", "url": "https://github.com/varunkumar-dev" },
+  "repository": { "type": "git", "url": "https://github.com/varunkumar-dev/image-advisor" },
+  "license": "Apache-2.0",
+  "compatibility": { "platforms": ["darwin", "linux", "win32"] },
+  "tools": [
+    { "name": "recommend_image", "description": "Recommends one Docker image, pinned by digest, with the evidence." }
+  ],
+  "server": {
+    "type": "binary",
+    "entry_point": "server/launch.sh",
+    "mcp_config": {
+      "command": "${__dirname}/server/launch.sh",
+      "args": ["mcp"],
+      "platform_overrides": {
+        "win32": { "command": "${__dirname}/server/image-advisor_windows_amd64.exe", "args": ["mcp"] }
+      }
+    }
+  }
+}
