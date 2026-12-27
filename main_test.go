@@ -93,7 +93,7 @@ func TestCLIErrors(t *testing.T) {
 }
 
 // Finish line: the MCP server returns a pinned image when called by a test
-// client. It runs the real program over stdio, as an AI app would, after checking
+// client. It runs the real program over stdio, as an AI coding agent would, after checking
 // the command line's exit codes.
 func TestRealProgram(t *testing.T) {
 	seed(t)
