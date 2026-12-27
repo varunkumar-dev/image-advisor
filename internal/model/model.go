@@ -140,6 +140,7 @@ type Result struct {
 	Freshness     Freshness  `json:"freshness"`
 	Warnings      []string   `json:"warnings"`
 	NextSteps     []string   `json:"next_steps"`
+	UpdateNotice  string     `json:"update_notice,omitempty"` // set when a newer release of this program is available
 }
 
 // Scored is an image that passed every filter.

@@ -555,3 +555,22 @@ func TestLinuxSupportCoversEveryProcessorType(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateCheckNeverHoldsUpAnAnswer(t *testing.T) {
+	a := &Advisor{Source: livetest.New(t).Client(t.TempDir()), Now: time.Now, Timeout: time.Minute}
+	a.UpdateNotice = func(context.Context) string { return "newer" }
+	res, err := a.Recommend(context.Background(), model.Request{Family: "python"})
+	if err != nil || res.UpdateNotice != "newer" {
+		t.Fatalf("%v, notice %q", err, res.UpdateNotice)
+	}
+	// This one never gets an answer.
+	a.UpdateNotice = func(ctx context.Context) string { <-ctx.Done(); return "" }
+	start := time.Now()
+	res, err = a.Recommend(context.Background(), model.Request{Family: "python"})
+	if err != nil || res.Pick == nil || res.UpdateNotice != "" {
+		t.Fatalf("%v, %+v", err, res)
+	}
+	if took := time.Since(start); took > 20*time.Second {
+		t.Errorf("took %s", took)
+	}
+}

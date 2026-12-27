@@ -41,6 +41,9 @@ type Advisor struct {
 	Source  Source
 	Now     func() time.Time
 	Timeout time.Duration // for one request; slow lookups carry on after it
+	// UpdateNotice, if set, says when a newer release of this program is
+	// available. It has to return soon after ctx ends.
+	UpdateNotice func(ctx context.Context) string
 }
 
 // ErrStale means that a source is unreachable and its last answer is too old.
@@ -87,6 +90,7 @@ func (a *Advisor) Recommend(ctx context.Context, req model.Request) (model.Resul
 	if r.Offline {
 		ctx = cache.Offline(ctx)
 	}
+	notice := a.checkForUpdate(ctx)
 	now := a.Now().UTC()
 	asOf := now.Truncate(24 * time.Hour)
 	ev := &evidence{stale: map[string]time.Time{}, used: map[string]bool{}}
@@ -136,7 +140,24 @@ func (a *Advisor) Recommend(ctx context.Context, req model.Request) (model.Resul
 	}
 	res.Freshness.OldestData = ev.oldest.UTC().Format(time.RFC3339)
 	res.Freshness.Sources = sorted(ev.used)
+	res.UpdateNotice = notice()
 	return res, nil
+}
+
+// checkForUpdate starts UpdateNotice alongside the request. The function it
+// returns ends the wait and gives what is known by then, so that a slow check
+// never holds up an answer.
+func (a *Advisor) checkForUpdate(ctx context.Context) func() string {
+	if a.UpdateNotice == nil {
+		return func() string { return "" }
+	}
+	ctx, stop := context.WithCancel(ctx)
+	found := make(chan string, 1)
+	go func() { found <- a.UpdateNotice(ctx) }()
+	return func() string {
+		stop()
+		return <-found
+	}
 }
 
 func sorted[T any](m map[string]T) []string {
