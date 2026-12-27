@@ -2,7 +2,7 @@
 
 Ask an AI model for a Dockerfile and it picks the base image from memory. It can't know which tags were rebuilt last week, which are out of support, or which picked up a critical vulnerability this morning.
 
-image-advisor fixes that. It's a small program your AI app can call to ask "which image should I use?". It looks up the current facts, compares the options and answers with one image, pinned to an exact build:
+image-advisor fixes that. It's a small program that AI coding agents such as Claude Code, Codex and Cursor can call to ask "which image should I use?". It looks up the current facts, compares the options and answers with one image, pinned to an exact build:
 
 ```
 $ image-advisor recommend --family python --version 3.13 --libc glibc
@@ -106,7 +106,7 @@ go install -ldflags "-s -w" .
 
 This puts the program in Go's `bin` folder, so you can delete the source folder afterwards. `go env GOPATH` shows where that is. Use that path in place of `~/.local/bin` below.
 
-## Use it from an AI app
+## Use it from an AI coding agent
 
 In Claude Code, this adds it to all your projects:
 
@@ -114,7 +114,7 @@ In Claude Code, this adds it to all your projects:
 claude mcp add --scope user image-advisor -- ~/.local/bin/image-advisor mcp
 ```
 
-Most other apps that support MCP take a configuration like this:
+Most other MCP clients, including Claude Desktop, take a configuration like this:
 
 ```json
 {"mcpServers": {"image-advisor": {"command": "/full/path/to/image-advisor", "args": ["mcp"]}}}
@@ -124,7 +124,7 @@ Then ask for what you need, such as "write a Dockerfile for this project". The m
 
 ### How much context it uses
 
-Very little. There's only one tool, and its description and options are about 2,800 characters, or under 1,000 tokens by our estimate. Some apps also load the description of the answer's format, which adds about 6,500 characters.
+Very little. There's only one tool, and its description and options are about 2,800 characters, or under 1,000 tokens by our estimate. Some agents also load the description of the answer's format, which adds about 6,500 characters.
 
 A typical answer is another 2,300 to 3,200 characters, also around 1,000 tokens. One for two processor types is about 4,000 characters. It gives vulnerability counts, not the full list, and names only the ones being used in attacks. So `python:3.13`, with hundreds of vulnerabilities, takes no more room than a clean image.
 
@@ -136,7 +136,7 @@ image-advisor recommend --family postgres
 
 If your terminal can't find it, add the folder you put it in to your `PATH`.
 
-Only `--family` is required. The AI app has the same options, written with underscores (`max_size_mb`). There, `use_case` is the required one, and leaving out `family` returns the list of names.
+Only `--family` is required. AI coding agents have the same options, written with underscores (`max_size_mb`). There, `use_case` is the required one, and leaving out `family` returns the list of names.
 
 | Option | Default | What it does |
 | --- | --- | --- |
@@ -227,7 +227,7 @@ There's no saved scan and no list of images to maintain. Each request asks these
 
 Docker publishes a list of contents with about three quarters of the images. For the rest, or if the list says that it's for a different image, the tool downloads the image and makes the list itself with [Syft](https://github.com/anchore/syft). It only reads the files and never runs the image.
 
-**Speed.** The first answer for a common image usually takes 5 to 30 seconds, depending on your connection, and repeats take under a second. AI apps that support progress messages can show how many images have been checked. A large image without a published list can take half a minute or more. If one isn't ready after 50 seconds, the AI app gets an answer without it. Reading continues in the background, so ask again a little later. The command line waits up to 5 minutes.
+**Speed.** The first answer for a common image usually takes 5 to 30 seconds, depending on your connection, and repeats take under a second. AI coding agents that support progress messages can show how many images have been checked. A large image without a published list can take half a minute or more. If one isn't ready after 50 seconds, the agent gets an answer without it. Reading continues in the background, so ask again a little later. The command line waits up to 5 minutes.
 
 **Saved answers.** They live in your user cache folder, or in the folder set in `IMAGE_ADVISOR_CACHE`, inside a folder named `image-advisor-v1`. Each one records when it was fetched, so copying the folder doesn't make it look newer. Answers over 30 days old are never used, and are deleted the next time the program starts. Damaged ones are fetched again. Other files are never touched. The tool trusts what is in there, so don't share the folder with anyone, or any build job, that you wouldn't trust to choose the image.
 
