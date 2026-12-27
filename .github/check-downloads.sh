@@ -49,4 +49,5 @@ export IMAGE_ADVISOR_PROGRAM
 got=$("$IMAGE_ADVISOR_PROGRAM" version)
 [ "$got" = "$version" ] || fail "the program says it is version $got, not $version"
 echo "version $got"
-go test -count=1 -run '^TestRealProgram$' .
+# The same settings as in .goreleaser.yaml, so that Go doesn't compile everything again.
+CGO_ENABLED=0 go test -trimpath -count=1 -run '^TestRealProgram$' .
