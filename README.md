@@ -106,6 +106,14 @@ go install -ldflags "-s -w" .
 
 This puts the program in Go's `bin` folder, so you can delete the source folder afterwards. `go env GOPATH` shows where that is. Use that path in place of `~/.local/bin` below.
 
+## Update
+
+The program doesn't update itself. When a newer release is available, the answer ends with a notice, and an AI coding agent gets the same text as `update_notice`. If GitHub can't be reached, there's no notice, and the answer doesn't wait for it. A build from source only shows one if it was made from a release's tag.
+
+To update, [download, check and unpack](#install) the new version over the old one, then restart your AI coding agent. The MCP setup stays the same, and so do the saved answers.
+
+The facts about images don't depend on this. They are looked up live by every version.
+
 ## Use it from an AI coding agent
 
 In Claude Code, this adds it to all your projects:
@@ -225,6 +233,8 @@ There's no saved scan and no list of images to maintain. Each request asks these
 | Are any being used in attacks? | [CISA](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | 1 hour |
 | How long is it supported? | [endoflife.date](https://endoflife.date) | 6 hours |
 
+It also asks GitHub whether there is a [newer version](#update) of image-advisor, and saves the answer for a day. That has no effect on the choice.
+
 Docker publishes a list of contents with about three quarters of the images. For the rest, or if the list says that it's for a different image, the tool downloads the image and makes the list itself with [Syft](https://github.com/anchore/syft). It only reads the files and never runs the image.
 
 **Speed.** The first answer for a common image usually takes 5 to 30 seconds, depending on your connection, and repeats take under a second. AI coding agents that support progress messages can show how many images have been checked. A large image without a published list can take half a minute or more. If one isn't ready after 50 seconds, the agent gets an answer without it. Reading continues in the background, so ask again a little later. The command line waits up to 5 minutes.
@@ -233,7 +243,7 @@ Docker publishes a list of contents with about three quarters of the images. For
 
 **When a source is down.** It tries again twice, unless the source asks for a longer wait than five seconds. If that fails, you get its last saved answer, with a warning that says how old it is. After 7 days the tool refuses to answer unless you use `--offline`. If nothing was saved, it leaves out the images it couldn't check and lists them with the reason, or tells you it can't answer. That includes an image with only some of its vulnerability details missing, because it would look safer than it is. CISA's list has a second source, its copy on GitHub. The copy is also used when the first list is damaged, such as one with fewer entries than it says it has. Without either, there is no recommendation.
 
-**Privacy.** The sources see only the names and versions of public images and the software in them. Nothing about your project is sent, including the use case, and there's no usage tracking.
+**Privacy.** The sources see only the names and versions of public images and the software in them. The question to GitHub about a newer version doesn't say which one you have. Nothing about your project is sent, including the use case, and there's no usage tracking.
 
 ## How accurate it is
 

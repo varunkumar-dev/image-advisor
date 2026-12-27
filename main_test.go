@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,8 +18,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/varunkumar-dev/image-advisor/internal/advisor"
+	"github.com/varunkumar-dev/image-advisor/internal/cache"
 	"github.com/varunkumar-dev/image-advisor/internal/livetest"
 	"github.com/varunkumar-dev/image-advisor/internal/model"
+	"github.com/varunkumar-dev/image-advisor/internal/update"
 )
 
 func cli(t *testing.T, args ...string) (string, error) {
@@ -181,6 +186,29 @@ func TestExitCodes(t *testing.T) {
 			out, err := cli(t, append([]string{"recommend", "--family", "python", "--offline", format}, extra...)...)
 			if err != want || out == "" {
 				t.Errorf("%v: got %v, %q", extra, err, out)
+			}
+		}
+	}
+}
+
+func TestUpdateNotice(t *testing.T) {
+	seed(t)
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"tag_name":"v0.2.0"}`)
+	}))
+	defer github.Close()
+	u := update.Checker{HTTP: github.Client(), Cache: cache.New(os.Getenv("IMAGE_ADVISOR_CACHE")), URL: github.URL, Version: "0.1.0"}
+	want := u.Notice(context.Background()) // saves the answer for the offline requests below
+	if want == "" {
+		t.Fatal("no notice")
+	}
+	defer func(v string) { version = v }(version)
+	for v, shown := range map[string]bool{"0.1.0": true, "0.2.0": false, "dev": false} {
+		version = v
+		for _, format := range []string{"--json=true", "--json=false"} {
+			out, err := cli(t, "recommend", "--family", "python", "--offline", format)
+			if err != nil || strings.Contains(out, want) != shown {
+				t.Errorf("%s %s: %v\n%s", v, format, err, out)
 			}
 		}
 	}

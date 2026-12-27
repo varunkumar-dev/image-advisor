@@ -26,6 +26,7 @@ import (
 	"github.com/varunkumar-dev/image-advisor/internal/mcpserver"
 	"github.com/varunkumar-dev/image-advisor/internal/model"
 	"github.com/varunkumar-dev/image-advisor/internal/polite"
+	"github.com/varunkumar-dev/image-advisor/internal/update"
 )
 
 // version is set when a release is built. Other builds use what Go recorded
@@ -128,7 +129,9 @@ func newAdvisor(timeout time.Duration) *advisor.Advisor {
 		dir = filepath.Join(base, "image-advisor")
 	}
 	web := &http.Client{Timeout: 30 * time.Second, Transport: &polite.Transport{Base: http.DefaultTransport, Pause: 300 * time.Millisecond}}
-	return &advisor.Advisor{Source: live.New(web, cache.New(dir)), Now: time.Now, Timeout: timeout}
+	saved := cache.New(dir)
+	updates := &update.Checker{HTTP: web, Cache: saved, URL: update.LatestURL, Version: version}
+	return &advisor.Advisor{Source: live.New(web, saved), Now: time.Now, Timeout: timeout, UpdateNotice: updates.Notice}
 }
 
 func parse(f *flag.FlagSet, args []string) error {
@@ -203,6 +206,9 @@ func printText(w io.Writer, r model.Result) {
 		fmt.Fprintf(w, "Next: %s\n", strings.Join(r.NextSteps[1:], " "))
 	}
 	fmt.Fprintf(w, "\nChecked %s. Oldest data used: %s.\n", r.Freshness.CheckedAt, r.Freshness.OldestData)
+	if r.UpdateNotice != "" {
+		fmt.Fprintf(w, "\n%s\n", r.UpdateNotice)
+	}
 }
 
 func orUnknown(s string) string {
