@@ -112,7 +112,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 }
 
 const (
-	// AI apps often give up on a tool after a minute. A download that takes
+	// AI coding agents often give up on a tool after a minute. A download that takes
 	// longer carries on, so the next request finds it ready.
 	mcpTimeout = 50 * time.Second
 	cliTimeout = 5 * time.Minute

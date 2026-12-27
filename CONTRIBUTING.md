@@ -29,7 +29,7 @@ The tests use stand-ins for the public sources, so they don't need those to be o
 | `internal/osv` | Looks up vulnerabilities and works out severity and fixes |
 | `internal/sbom` | Reads what is inside an image |
 | `internal/cache`, `internal/polite` | Save answers, and limit and repeat requests |
-| `internal/mcpserver` | Offers the tool to AI apps |
+| `internal/mcpserver` | Offers the tool to AI coding agents |
 
 ## Rules to keep
 
