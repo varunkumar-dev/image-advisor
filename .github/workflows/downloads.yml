@@ -5,7 +5,7 @@ name: Downloads
 
 on:
   pull_request:
-    paths:
+    paths: &paths
       - .goreleaser.yaml
       - .github/check-downloads.sh
       - .github/workflows/downloads.yml
@@ -17,13 +17,17 @@ on:
       - main_test.go # runs the program from a download
       - README.md
       - LICENSE
+  # Pull requests start from the compiled code that the last run on main saved.
+  push:
+    branches: [main]
+    paths: *paths
 
 permissions:
   contents: read
 
 concurrency:
   group: downloads-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -38,7 +42,11 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: false # with what the tests save there, the disk gets full
+          # Reuses compiled code. Two files here give this its own cache, apart from the
+          # one of the tests: the disk is too small for both. Releases don't use a cache.
+          cache-dependency-path: |
+            go.sum
+            .goreleaser.yaml
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: v2.20.7
