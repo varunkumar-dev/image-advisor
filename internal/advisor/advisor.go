@@ -448,6 +448,7 @@ func (a *Advisor) fill(ctx context.Context, img *model.Image, archs []string, su
 		ev.add("OSV", o.info)
 		c := o.contents
 		img.Platforms[n] = c.Platform
+		img.Platforms[n].Packages = c.Packages
 		systems, versions, libcs = append(systems, c.OS), append(versions, c.OSVersion), append(libcs, c.Libc)
 		img.HasShell = img.HasShell && c.HasShell
 		line := official.Line(c.OSVersion, support[distributions[c.OS]])

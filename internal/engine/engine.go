@@ -18,19 +18,20 @@ import (
 const (
 	defaultCandidates = 5
 	maxCandidates     = 10
-	tieMargin         = 3.0 // scores this close are treated as equal
+	tieMargin         = 3.0 // glibc beats non-glibc when scores are this close (except priority=size)
 	exploitedPenalty  = 20.0
 	penaltyScale      = 50.0
+	packageBaseCount  = 75.0 // full package-count marks at or below this; 0 at 10x (750)
 	dateLayout        = "2006-01-02"
 	cannotCheck       = "cannot-check"
 )
 
-type weights struct{ security, rebuild, support, trust, size float64 }
+type weights struct{ security, packages, rebuild, support, trust, size float64 }
 
 var presets = map[string]weights{
-	"security": {60, 10, 10, 10, 10},
-	"balanced": {45, 10, 10, 10, 25},
-	"size":     {30, 10, 10, 10, 40},
+	"security": {60, 5, 10, 10, 5, 10},
+	"balanced": {45, 5, 10, 10, 5, 25},
+	"size":     {35, 5, 10, 10, 5, 35},
 }
 
 var severityPoints = map[string]float64{"CRITICAL": 8, "HIGH": 3, "MEDIUM": 1, "UNKNOWN": 1, "LOW": 0.2}
@@ -214,9 +215,9 @@ func Recommend(s model.Snapshot, r model.Request, asOf time.Time) (model.Result,
 		}
 		return res, nil
 	}
-	kept = rank(kept)
+	kept = rank(kept, r.Priority)
 	res.Summary = summary(kept[0], r.Arch, s.KEV != nil)
-	res.Tiebreaker = tiebreaker(kept)
+	res.Tiebreaker = tiebreaker(kept, r.Priority)
 	res.Why = why(kept, res)
 	for n := range kept {
 		kept[n].SizeMB = shownMB(kept[n].SizeMB) // the exact size decided ties
@@ -503,7 +504,11 @@ func score(i model.Image, s model.Snapshot, archs []string, w weights, asOf time
 	if c, ok := cycleOf(s.Families[i.Family], i.Version); ok {
 		out.Supported = c.EOL
 		if t, err := time.Parse(dateLayout, c.EOL); err == nil {
-			shared.Support = w.support * clamp(days(asOf, t)/30.4/24)
+			sup := clamp(days(asOf, t) / 30.4 / 24)
+			if osEOL, err := time.Parse(dateLayout, i.OSEOL); err == nil {
+				sup = min(sup, clamp(days(asOf, osEOL)/30.4/12))
+			}
+			shared.Support = w.support * sup
 		}
 	}
 	if i.Publisher == "official" || i.Publisher == "verified" {
@@ -521,20 +526,22 @@ func score(i model.Image, s model.Snapshot, archs []string, w weights, asOf time
 		out.SizeMB = max(out.SizeMB, p.SizeMB)
 		b := shared
 		b.Security = w.security / (1 + penalty(p.Vulns, s.KEV)/penaltyScale)
+		b.Packages = w.packages * clamp(1-math.Log10(max(float64(packageCount(p.Packages)), packageBaseCount)/packageBaseCount))
 		if t, err := time.Parse(dateLayout, p.Created); err == nil {
 			b.Rebuild = w.rebuild * clamp((90-days(t, asOf))/(90-14))
 		}
 		b.Size = w.size * clamp(1-math.Log10(max(p.SizeMB, 10)/10)/2)
-		total := b.Security + b.Rebuild + b.Support + b.Trust + b.Size
-		out.ScoreByArch[a] = round(total)
-		if total < lowest {
-			lowest, out.ScoredArch = total, a
-			out.Breakdown = model.Breakdown{Security: round(b.Security), Rebuild: round(b.Rebuild), Support: round(b.Support), Trust: round(b.Trust), Size: round(b.Size)}
-		} else if total == lowest {
+		total := b.Security + b.Packages + b.Rebuild + b.Support + b.Trust + b.Size
+		rounded := round(total)
+		out.ScoreByArch[a] = rounded
+		if rounded < lowest {
+			lowest, out.ScoredArch = rounded, a
+			out.Breakdown = model.Breakdown{Security: round(b.Security), Packages: round(b.Packages), Rebuild: round(b.Rebuild), Support: round(b.Support), Trust: round(b.Trust), Size: round(b.Size)}
+		} else if rounded == lowest {
 			out.ScoredArch = "" // no single one is the lowest
 		}
 	}
-	out.Score = round(lowest)
+	out.Score = lowest
 	out.Vulns = countVulns(i, s.KEV, archs)
 	if len(archs) == 1 {
 		out.ScoreByArch, out.ScoredArch = nil, ""
@@ -561,6 +568,19 @@ func penalty(vulns []model.Vuln, kev []string) float64 {
 		}
 	}
 	return sum + exploitedPenalty*float64(len(exploited))
+}
+
+// packageCount returns the number of installed packages, excluding Ubuntu Pro
+// duplicates that are only queried to check paid-support advisories.
+func packageCount(pkgs []model.Package) int {
+	n := 0
+	for _, p := range pkgs {
+		if strings.HasPrefix(p.Ecosystem, "Ubuntu:Pro:") {
+			continue
+		}
+		n++
+	}
+	return n
 }
 
 // countVulns counts each vulnerability once. The same one can be worse, or lack
@@ -635,25 +655,30 @@ func attacked(i model.Scored) bool { return len(i.Vulns.KnownExploited) > 0 }
 
 // rank puts every image that is not attacked first, and orders each group by
 // score.
-func rank(in []model.Scored) []model.Scored {
-	return append(byScore(slices.DeleteFunc(slices.Clone(in), attacked)),
-		byScore(slices.DeleteFunc(slices.Clone(in), func(i model.Scored) bool { return !attacked(i) }))...)
+func rank(in []model.Scored, priority string) []model.Scored {
+	return append(byScore(slices.DeleteFunc(slices.Clone(in), attacked), priority),
+		byScore(slices.DeleteFunc(slices.Clone(in), func(i model.Scored) bool { return !attacked(i) }), priority)...)
 }
 
-// byScore sorts by score. Images within tieMargin of the leader are ordered by
-// glibc first, then size, because the score is not precise enough to split them.
-func byScore(left []model.Scored) []model.Scored {
+// byScore sorts by score. Unless priority is "size", a glibc image within
+// tieMargin of a non-glibc leader beats it for compatibility, while higher
+// score still wins among images with the same libc. Exact score ties break by
+// libc and download size.
+func byScore(left []model.Scored, priority string) []model.Scored {
 	sort.Slice(left, func(i, j int) bool {
 		if left[i].Score != left[j].Score {
 			return left[i].Score > left[j].Score
 		}
-		return left[i].Image < left[j].Image
+		return betterExact(left[i], left[j], priority)
 	})
+	if priority == "size" {
+		return left
+	}
 	out := make([]model.Scored, 0, len(left))
 	for len(left) > 0 {
 		best := 0
-		for i := range left {
-			if tie(left[0].Score, left[i].Score) && better(left[i], left[best]) {
+		for i := 1; i < len(left) && tie(left[0].Score, left[i].Score); i++ {
+			if better(left[i], left[best]) {
 				best = i
 			}
 		}
@@ -697,26 +722,40 @@ func summary(pick model.Scored, archs []string, kevRead bool) string {
 }
 
 // tiebreaker explains a pick that the score alone did not decide.
-func tiebreaker(ranked []model.Scored) string {
+func tiebreaker(ranked []model.Scored, priority string) string {
 	ranked = rivals(ranked)
-	top := 0.0
-	for _, i := range ranked {
-		top = max(top, i.Score)
-	}
-	var tied []string
-	last := ""
+	pick := ranked[0]
+	var higher, exact []string
+	alphabet := false
 	for _, i := range ranked[1:] {
-		if tie(top, i.Score) {
-			tied = append(tied, i.Image)
-			if i.SizeMB == ranked[0].SizeMB && (i.Libc == "glibc") == (ranked[0].Libc == "glibc") {
-				last = ", then the first name in the alphabet"
+		switch {
+		case i.Score > pick.Score:
+			higher = append(higher, i.Image)
+		case i.Score == pick.Score:
+			exact = append(exact, i.Image)
+			if i.SizeMB == pick.SizeMB && (i.Libc == "glibc") == (pick.Libc == "glibc") {
+				alphabet = true
 			}
 		}
 	}
-	if len(tied) == 0 {
+	if len(higher) == 0 && len(exact) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("Scores within %.0f points of the best count as a tie, which glibc wins, then the smaller download%s. That put %s ahead of %s.", tieMargin, last, ranked[0].Image, strings.Join(tied, ", "))
+	last := ""
+	if alphabet {
+		last = ", then the first name in the alphabet"
+	}
+	if len(higher) > 0 {
+		if len(exact) == 0 {
+			return fmt.Sprintf("Scores within %.0f points of the best count as a tie for glibc. That put %s ahead of %s.", tieMargin, pick.Image, strings.Join(higher, ", "))
+		}
+		return fmt.Sprintf("Scores within %.0f points of the best count as a tie for glibc, with exact ties decided by the smaller download%s. That put %s ahead of %s.", tieMargin, last, pick.Image, strings.Join(append(exact, higher...), ", "))
+	}
+	order := "glibc, then the smaller download"
+	if priority == "size" {
+		order = "the smaller download, then glibc"
+	}
+	return fmt.Sprintf("Images with the same score are decided by %s%s. That put %s ahead of %s.", order, last, pick.Image, strings.Join(exact, ", "))
 }
 
 // rivals are the pick and the images that only the score put behind it.
@@ -782,6 +821,7 @@ func why(ranked []model.Scored, res model.Result) string {
 	}{
 		{p.Security - n.Security, "its vulnerabilities cost it fewer points"},
 		{p.Size - n.Size, "it is a smaller download"},
+		{p.Packages - n.Packages, "it has fewer installed packages"},
 		{p.Support - n.Support, "it is supported for longer"},
 		{p.Rebuild - n.Rebuild, "it was rebuilt more recently"},
 		{p.Trust - n.Trust, "its publisher is more trusted"},
@@ -796,6 +836,25 @@ func why(ranked []model.Scored, res model.Result) string {
 func tie(top, score float64) bool { return top-score < tieMargin+1e-9 }
 
 func better(a, b model.Scored) bool {
+	if (a.Libc == "glibc") != (b.Libc == "glibc") {
+		return a.Libc == "glibc"
+	}
+	if a.Score != b.Score {
+		return a.Score > b.Score
+	}
+	return betterExact(a, b, "")
+}
+
+func betterExact(a, b model.Scored, priority string) bool {
+	if priority == "size" {
+		if a.SizeMB != b.SizeMB {
+			return a.SizeMB < b.SizeMB
+		}
+		if (a.Libc == "glibc") != (b.Libc == "glibc") {
+			return a.Libc == "glibc"
+		}
+		return a.Image < b.Image
+	}
 	if (a.Libc == "glibc") != (b.Libc == "glibc") {
 		return a.Libc == "glibc"
 	}

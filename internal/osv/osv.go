@@ -397,12 +397,20 @@ func (c *Client) findings(ctx context.Context, id string, m match, pkgs []model.
 			continue
 		}
 		own := rating(r, p)
+		// Debian's tracker has no "critical" urgency (high is its ceiling), so
+		// let a CVSS >= 9.0 score promote Debian's "high" to CRITICAL without
+		// overriding Debian's lower ratings or Ubuntu's own ratings.
+		debianCeiling := own == "HIGH" && strings.HasPrefix(p.Ecosystem, "Debian:")
+		local := severity(r)
 		if own == "" {
-			own = severity(r)
+			own = local
+		} else if debianCeiling && local == "CRITICAL" {
+			own = "CRITICAL"
 		}
 		for _, cve := range ids {
 			v := model.Vuln{ID: cve, Severity: own, Fixable: fixable}
-			if cve != id && strings.HasPrefix(cve, "CVE-") && (own == "UNKNOWN" || len(ids) > 1) {
+			needUpstream := own == "UNKNOWN" || len(ids) > 1 || (debianCeiling && own == "HIGH" && local == "UNKNOWN")
+			if cve != id && strings.HasPrefix(cve, "CVE-") && needUpstream {
 				// The record leaves severity to the CVE, or gives one for all. A
 				// missing CVE record just means the severity stays as it is, but one
 				// that cannot be read could be worse than it looks.
@@ -418,7 +426,11 @@ func (c *Client) findings(ctx context.Context, id string, m match, pkgs []model.
 					s = severity(up)
 					general[cve] = s
 				}
-				if s != "UNKNOWN" {
+				if debianCeiling && own == "HIGH" {
+					if s == "CRITICAL" {
+						v.Severity = "CRITICAL"
+					}
+				} else if s != "UNKNOWN" {
 					v.Severity = s
 				}
 			}

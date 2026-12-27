@@ -173,6 +173,7 @@ type Scored struct {
 // Breakdown shows the points for each category.
 type Breakdown struct {
 	Security float64 `json:"security"`
+	Packages float64 `json:"package_count"`
 	Rebuild  float64 `json:"rebuild_age"`
 	Support  float64 `json:"support_left"`
 	Trust    float64 `json:"publisher_trust"`

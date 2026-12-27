@@ -194,10 +194,21 @@ func TestTiePrefersGlibcThenSize(t *testing.T) {
 	if !reflect.DeepEqual(got, []string{"python:a", "python:b", "python:musl"}) {
 		t.Fatalf("order = %v", got)
 	}
-	if want := "glibc wins, then the smaller download. That put python:a ahead of python:b, python:musl."; !strings.HasSuffix(res.Tiebreaker, want) {
+	if want := "Scores within 3 points of the best count as a tie for glibc. That put python:a ahead of python:musl."; res.Tiebreaker != want {
 		t.Errorf("tiebreaker %q", res.Tiebreaker)
 	}
-	// The sizes shown are rounded, but the exact ones decide.
+	// Between two glibc images within 3 points, higher score still wins rather
+	// than a slightly smaller download overriding better security.
+	cleaner := small("cleaner", size(40, "glibc"))
+	smaller := small("smaller", func(i *model.Image) {
+		i.Platforms[0].SizeMB = 39
+		i.Platforms[0].Vulns = []model.Vuln{{ID: "CVE-1", Severity: "MEDIUM", Fixable: true}}
+	})
+	res = run(t, snap(cleaner, smaller), model.Request{})
+	if res.Pick.Image != "python:cleaner" || res.Tiebreaker != "" {
+		t.Errorf("same-libc higher score: %s %q", res.Pick.Image, res.Tiebreaker)
+	}
+	// The sizes shown are rounded, but exact ones decide exact score ties.
 	res = run(t, snap(small("a", size(40, "glibc")), small("b", size(39.91, "glibc"))), model.Request{})
 	if res.Pick.Image != "python:b" || res.Pick.SizeMB != 40 || res.RunnersUp[0].SizeMB != 40 || strings.Contains(res.Why, "alphabet") {
 		t.Errorf("%s %v %q", res.Pick.Image, res.Pick.SizeMB, res.Why)
@@ -205,6 +216,16 @@ func TestTiePrefersGlibcThenSize(t *testing.T) {
 	res = run(t, snap(small("a", size(40, "glibc")), small("b", size(40, "glibc"))), model.Request{})
 	if res.Pick.Image != "python:a" || !strings.Contains(res.Why, "then the smaller download, then the first name in the alphabet. ") {
 		t.Errorf("%s %q", res.Pick.Image, res.Why)
+	}
+	// Under priority=size, glibc does not override a higher-scoring smaller musl image.
+	res = run(t, snap(small("musl", size(50, "musl")), small("glibc", size(70, "glibc"))), model.Request{Priority: "size"})
+	if res.Pick.Image != "python:musl" || res.Tiebreaker != "" {
+		t.Errorf("size priority: %s %q", res.Pick.Image, res.Tiebreaker)
+	}
+	// Exact score ties under priority=size break by smaller download first, then glibc.
+	res = run(t, snap(small("musl", size(39.91, "musl")), small("glibc", size(40, "glibc"))), model.Request{Priority: "size"})
+	if res.Pick.Image != "python:musl" || !strings.Contains(res.Tiebreaker, "the smaller download, then glibc") {
+		t.Errorf("size exact tie: %s %q", res.Pick.Image, res.Tiebreaker)
 	}
 	// A clear winner needs no explanation.
 	res = run(t, snap(small("big", size(900, "glibc")), small("little", size(17, "musl"))), model.Request{})
@@ -247,15 +268,22 @@ func TestWhy(t *testing.T) {
 	// Images left out of the answer were still compared.
 	check(run(t, s, model.Request{Libc: "glibc", MaxCandidates: 1}), clear)
 
-	tied := run(t, s, model.Request{})
-	if tied.Tiebreaker == "" {
-		t.Fatal("no tie")
+	// 3.13-slim outscores 3.13-alpine directly on vulnerabilities (no tiebreaker needed).
+	worked := run(t, s, model.Request{})
+	if worked.Tiebreaker != "" {
+		t.Fatalf("unexpected tiebreaker: %q", worked.Tiebreaker)
 	}
-	check(tied, tied.Tiebreaker)
+	check(worked, "python:3.13-slim scored 2.9 points more than the runner-up, python:3.13-alpine, mainly because its vulnerabilities cost it fewer points.")
 
 	a := small("a", nil)
 	big := small("big", func(i *model.Image) { i.Platforms[0].SizeMB = 500 })
 	musl := small("musl", func(i *model.Image) { i.Libc = "musl" })
+	muslSmall := small("musl", func(i *model.Image) { i.Libc, i.Platforms[0].SizeMB = "musl", 17 })
+	tied := run(t, snap(a, muslSmall), model.Request{})
+	if tied.Tiebreaker == "" {
+		t.Fatal("no tie")
+	}
+	check(tied, tied.Tiebreaker)
 	check(run(t, snap(a), model.Request{}), "python:a is the only image compared that fits the request.")
 	check(run(t, snap(a, musl), model.Request{Libc: "glibc"}), "python:a is the only image left. The other one was rejected for the reason below.")
 	check(run(t, snap(a, musl, big), model.Request{Libc: "glibc", MaxSizeMB: 100}), "python:a is the only image left. The other 2 were rejected for the reasons below.")
@@ -830,5 +858,85 @@ Architectures: amd64, arm64v8
 	r, _ := Normalize(model.Request{Family: "python", Version: "3.13.9"})
 	if got := ExactTags(s.Images, r)[0]; got.Tag != "3.13.9" || got.Alternatives[0].Tag != "3.13.9-bookworm" {
 		t.Errorf("%+v", got)
+	}
+}
+
+func makePkgs(eco string, n int) []model.Package {
+	out := make([]model.Package, n)
+	for i := range n {
+		out[i] = model.Package{Ecosystem: eco, Name: fmt.Sprintf("pkg-%d", i), Version: "1.0"}
+	}
+	return out
+}
+
+func TestPackageCountScore(t *testing.T) {
+	lean := small("lean", func(i *model.Image) { i.Platforms[0].Packages = makePkgs("Debian:13", 75) })
+	bloated := small("bloated", func(i *model.Image) { i.Platforms[0].Packages = makePkgs("Debian:13", 750) })
+	res := run(t, snap(lean, bloated), model.Request{})
+	if res.Pick.Image != "python:lean" || res.Pick.Breakdown.Packages != 5 || res.RunnersUp[0].Breakdown.Packages != 0 {
+		t.Fatalf("pick %+v runner %+v", res.Pick, res.RunnersUp[0])
+	}
+	if !strings.Contains(res.Why, "it has fewer installed packages") {
+		t.Errorf("why = %q", res.Why)
+	}
+	// Ubuntu Pro duplicate entries are not double-counted.
+	ubuntu := small("ubuntu", func(i *model.Image) {
+		i.OS = "ubuntu"
+		i.Platforms[0].Packages = append(makePkgs("Ubuntu:24.04:LTS", 75), makePkgs("Ubuntu:Pro:24.04:LTS", 75)...)
+	})
+	if got := run(t, snap(ubuntu), model.Request{}).Pick.Breakdown.Packages; got != 5 {
+		t.Errorf("ubuntu pro double-counted: packages score = %v", got)
+	}
+	// Lean Alpine servers (e.g. nginx:alpine-slim) beat larger Debian builds
+	// cleanly, while Python/Node slim stays on glibc via the 3-point tie margin.
+	srvAlpine := small("srv-alpine", func(i *model.Image) {
+		i.OS, i.Libc, i.Platforms[0].SizeMB = "alpine", "musl", 8
+		i.Platforms[0].Packages = makePkgs("Alpine:v3.25", 25)
+	})
+	srvDebian := small("srv-debian", func(i *model.Image) {
+		i.Platforms[0].SizeMB = 70
+		i.Platforms[0].Packages = makePkgs("Debian:13", 120)
+	})
+	if pick := run(t, snap(srvAlpine, srvDebian), model.Request{}).Pick; pick.Image != "python:srv-alpine" {
+		t.Errorf("lean server: picked %s (score %.1f)", pick.Image, pick.Score)
+	}
+	pyAlpine := small("py-alpine", func(i *model.Image) {
+		i.OS, i.Libc, i.Platforms[0].SizeMB = "alpine", "musl", 17
+		i.Platforms[0].Packages = makePkgs("Alpine:v3.25", 40)
+	})
+	pySlim := small("py-slim", func(i *model.Image) {
+		i.Platforms[0].SizeMB = 43
+		i.Platforms[0].Packages = makePkgs("Debian:13", 100)
+	})
+	if pick := run(t, snap(pyAlpine, pySlim), model.Request{}).Pick; pick.Image != "python:py-slim" {
+		t.Errorf("python slim vs alpine: picked %s (score %.1f)", pick.Image, pick.Score)
+	}
+}
+
+func TestOSSupportScore(t *testing.T) {
+	// Fresh OS (>= 12 months left) keeps full support marks.
+	fresh := small("fresh", func(i *model.Image) { i.OSEOL = "2028-06-30" })
+	// OS nearing EOL (~3 months left) lowers Support even when runtime EOL is far off.
+	aging := small("aging", func(i *model.Image) { i.OSEOL = "2027-03-25" })
+	// Unknown OS EOL (e.g. scratch) leaves runtime support intact.
+	unknown := small("unknown", func(i *model.Image) { i.OSEOL = "" })
+
+	res := run(t, snap(fresh, aging), model.Request{})
+	if res.Pick.Image != "python:fresh" || res.Pick.Breakdown.Support != 10 || res.RunnersUp[0].Breakdown.Support >= 3 {
+		t.Fatalf("pick %+v runner %+v", res.Pick, res.RunnersUp[0])
+	}
+	if got := run(t, snap(unknown), model.Request{}).Pick.Breakdown.Support; got != 10 {
+		t.Errorf("unknown OSEOL support = %v, want 10", got)
+	}
+}
+
+func TestMultiArchRoundedScoreTie(t *testing.T) {
+	i := small("x", func(i *model.Image) {
+		i.Platforms[0].SizeMB = 40.0
+		i.Platforms = append(i.Platforms, model.Platform{Arch: "arm64", Digest: "sha256:arm64", SizeMB: 40.05, Created: "2026-12-20"})
+	})
+	p := run(t, snap(i), model.Request{Arch: []string{"amd64", "arm64"}}).Pick
+	if p.ScoreByArch["amd64"] != p.ScoreByArch["arm64"] || p.ScoredArch != "" {
+		t.Errorf("rounded arch tie: ScoreByArch=%v ScoredArch=%q", p.ScoreByArch, p.ScoredArch)
 	}
 }

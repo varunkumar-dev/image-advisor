@@ -205,19 +205,20 @@ The rest get a score out of 100. `--priority` sets how the points are split:
 
 | Category | Full marks | `security` | `balanced` | `size` |
 | --- | --- | --- | --- | --- |
-| Vulnerabilities | None known | 60 | 45 | 30 |
+| Vulnerabilities | None known | 60 | 45 | 35 |
+| Package count | 75 packages or fewer; no points at 750 | 5 | 5 | 5 |
 | Rebuild age | Rebuilt in the last 14 days; no points at 90 | 10 | 10 | 10 |
-| Support left | 24 months or more | 10 | 10 | 10 |
-| Publisher | Official or verified | 10 | 10 | 10 |
-| Download size | 10 MB or less; no points at 1,000 | 10 | 25 | 40 |
+| Support left | 24+ months for the runtime and 12+ months for Linux | 10 | 10 | 10 |
+| Publisher | Official or verified | 5 | 5 | 5 |
+| Download size | 10 MB or less; no points at 1,000 | 10 | 25 | 35 |
 
-For vulnerabilities, each one adds a penalty: 8 for critical, 3 for high, 1 for medium or unknown, 0.2 for low. One with no fix yet costs nothing (a fix that's older than the installed version doesn't count), and one being used in attacks adds 20, fix or no fix. The points are then `60 / (1 + penalty / 50)`, with 45 or 30 in place of 60 for the other priorities. Kernel packages don't count, because containers use the host's kernel.
+For vulnerabilities, each one adds a penalty: 8 for critical, 3 for high, 1 for medium or unknown, 0.2 for low. One with no fix yet costs nothing (a fix that's older than the installed version doesn't count), and one being used in attacks adds 20, fix or no fix. The points are then `60 / (1 + penalty / 50)`, with 45 or 35 in place of 60 for the other priorities. Kernel packages don't count, because containers use the host's kernel. Debian's tracker has no "critical" urgency level, so a Debian "high" rating is treated as critical when its CVSS score is 9.0 or higher.
 
-Vulnerabilities with no fix yet are left out because Debian and Ubuntu list them but Alpine mostly doesn't, so counting them would punish the distributions that tell you more. The answer still shows the totals. So a high score doesn't mean there are no unfixed ones, and the answer says how many of those are critical or high. An image's score depends only on its own facts and the date, not on what it's compared with.
+Vulnerabilities with no fix yet are left out because Debian and Ubuntu list them but Alpine mostly doesn't, so counting them would punish the distributions that tell you more. Package count rewards leaner images directly from their contents list without depending on what each distribution reports. The answer still shows the totals. So a high score doesn't mean there are no unfixed ones, and the answer says how many of those are critical or high. An image's score depends only on its own facts and the date, not on what it's compared with.
 
 An image with a vulnerability that's being used in attacks and has no fix yet only comes first when no other image compared fits, whatever its score. Then the answer warns you, and says so if there are more it could have looked at.
 
-Otherwise the highest score wins. Images within 3 points of each other are a tie. glibc wins a tie, then the smaller download, and the answer says so. If nobody publishes a support date, the image stays in but gets 0 for support and a warning.
+Otherwise the highest score wins. Except under `--priority size`, a glibc image within 3 points of a non-glibc leader wins for compatibility; among images with the same libc, the higher score still wins. Exact score ties are decided by glibc then the smaller download (or the smaller download first under `--priority size`), and the answer says so. If nobody publishes a support date for the runtime, the image stays in but gets 0 for support and a warning.
 
 ## Where the facts come from
 
