@@ -86,7 +86,7 @@ Then see if it runs. It should print the version you downloaded:
 ~/.local/bin/image-advisor version
 ```
 
-We run the Linux program for `amd64` before each release. The others are built and checked the same way, but not run. The program is about 85 MB unpacked, because the tool that reads image contents is built in. The licences of the code it contains are in `THIRD_PARTY_LICENSES.txt`, next to it in the download.
+We run the Linux program for `amd64` before each release. The others are built and checked the same way, but not run. The release page also has `image-advisor.mcpb`, which holds the programs for every system in one file, for apps that install MCP bundles, such as Claude Desktop. The program is about 85 MB unpacked, because the tool that reads image contents is built in. The licences of the code it contains are in `THIRD_PARTY_LICENSES.txt`, next to it in the download.
 
 ### Build it yourself
 
@@ -276,6 +276,21 @@ GitHub runs them, along with `go vet ./...`, on every pull request. If the chang
 
 1. Open the [Release workflow](https://github.com/varunkumar-dev/image-advisor/actions/workflows/release.yml), choose **Run workflow**, and enter the version, such as `v0.1.0`. GitHub tests the newest code on main, builds and checks the downloads, and puts them in a draft.
 2. When the whole run has passed, open the [draft](https://github.com/varunkumar-dev/image-advisor/releases) and publish it. Nobody else can see it before that. Publishing also makes the version tag.
+3. List the version in the [MCP registry](https://registry.modelcontextprotocol.io/). Download `server.json` from the published release. In the folder it's in, run these with the registry's [publishing tool](https://modelcontextprotocol.io/registry/quickstart):
+
+   ```bash
+   mcp-publisher login github
+   ```
+
+   ```bash
+   mcp-publisher validate
+   ```
+
+   ```bash
+   mcp-publisher publish
+   ```
+
+   A listed version can't be changed, so check the release first.
 
 If a run fails, start it again with the same version. If it left a draft, delete that first.
 

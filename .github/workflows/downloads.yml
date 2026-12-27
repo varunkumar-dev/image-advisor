@@ -8,6 +8,8 @@ on:
     paths:
       - .goreleaser.yaml
       - .github/check-downloads.sh
+      - .github/make-bundle.sh
+      - mcpb/**
       - .github/workflows/downloads.yml
       - .github/workflows/release.yml
       - go.mod
@@ -44,3 +46,10 @@ jobs:
           version: v2.20.7
           args: release --snapshot --clean
       - run: .github/check-downloads.sh
+      - run: .github/make-bundle.sh
+      # Only here, so that a release doesn't run a tool that could change its files.
+      - name: Install the bundle with the official tool
+        run: |
+          npx --yes @anthropic-ai/mcpb@2.1.2 unpack dist/image-advisor.mcpb "$RUNNER_TEMP/bundle"
+          npx --yes @anthropic-ai/mcpb@2.1.2 validate "$RUNNER_TEMP/bundle/manifest.json"
+          "$RUNNER_TEMP/bundle/server/launch.sh" version
