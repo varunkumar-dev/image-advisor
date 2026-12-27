@@ -275,24 +275,10 @@ GitHub runs them, along with `go vet ./...`, on every pull request. If the chang
 ## Publish a release
 
 1. Open the [Release workflow](https://github.com/varunkumar-dev/image-advisor/actions/workflows/release.yml), choose **Run workflow**, and enter the version, such as `v0.1.0`. GitHub tests the newest code on main, builds and checks the downloads, and puts them in a draft.
-2. When the whole run has passed, open the [draft](https://github.com/varunkumar-dev/image-advisor/releases) and publish it. Nobody else can see it before that. Publishing also makes the version tag.
-3. List the version in the [MCP registry](https://registry.modelcontextprotocol.io/). Download `server.json` from the published release. In the folder it's in, run these with the registry's [publishing tool](https://modelcontextprotocol.io/registry/quickstart):
+2. When the whole run has passed, open the [draft](https://github.com/varunkumar-dev/image-advisor/releases) and publish it. Nobody else can see it before that. Publishing makes the version tag.
+3. Publishing also starts the [MCP registry workflow](https://github.com/varunkumar-dev/image-advisor/actions/workflows/registry.yml), which lists the version in the [MCP registry](https://registry.modelcontextprotocol.io/). A listed version can't be changed, so try the files in the draft before you publish it. If this run fails, for example because the registry is down, run its failed job again.
 
-   ```bash
-   mcp-publisher login github
-   ```
-
-   ```bash
-   mcp-publisher validate
-   ```
-
-   ```bash
-   mcp-publisher publish
-   ```
-
-   A listed version can't be changed, so check the release first.
-
-If a run fails, start it again with the same version. If it left a draft, delete that first.
+If a Release run fails, start it again with the same version. If it left a draft, delete that first.
 
 ## Contribute
 
