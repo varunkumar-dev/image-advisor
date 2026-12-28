@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/varunkumar-dev/image-advisor/internal/epss"
 	"github.com/varunkumar-dev/image-advisor/internal/model"
@@ -117,5 +118,91 @@ func TestCorpusFileIsValid(t *testing.T) {
 		if !strings.HasPrefix(img.IndexDigest, "sha256:") || !strings.HasPrefix(img.PlatformDigest, "sha256:") {
 			t.Errorf("unpinned digest for %+v", img)
 		}
+	}
+}
+
+func TestRenderMarkdownScannerErrorAndIncompleteFamily(t *testing.T) {
+	asOf := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+	cycles := map[string][]model.Cycle{
+		"python": {{Name: "3.15", EOL: "2030-10-31"}},
+		"nginx":  {{Name: "1.31", EOL: "2028-04-30"}},
+	}
+	mkImg := func(fam, tag, ver, osName, libc string) model.Image {
+		return model.Image{
+			Family: fam, Repo: fam, Tag: tag, Version: ver,
+			Digest: "sha256:" + tag, OS: osName, OSVersion: "13", OSEOL: "2030-06-30",
+			Libc: libc, HasShell: true, Publisher: "official",
+			Platforms: []model.Platform{{Arch: "amd64", Digest: "sha256:p-" + tag, OS: osName, OSEOL: "2030-06-30", SizeMB: 40, Created: "2026-12-25"}},
+		}
+	}
+	byFamily := map[string][]rawItem{
+		"python": {
+			{
+				pinned:  PinnedImage{Family: "python", Repo: "python", Tag: "3.15-slim", Version: "3.15", Arch: "amd64"},
+				img:     mkImg("python", "3.15-slim", "3.15", "debian", "glibc"),
+				scanned: map[string][]Finding{"grype": {}},
+				report:  ImageReport{Family: "python", Image: "python:3.15-slim", OS: "debian", OSVersion: "13", Scanners: map[string]ScannerComparison{"grype": {Scanner: "grype"}}},
+			},
+			{
+				pinned:  PinnedImage{Family: "python", Repo: "python", Tag: "3.15-alpine", Version: "3.15", Arch: "amd64"},
+				scanned: map[string][]Finding{},
+				report:  ImageReport{Family: "python", Image: "python:3.15-alpine", Error: "contents: registry timeout"},
+			},
+		},
+		"nginx": {
+			{
+				pinned:  PinnedImage{Family: "nginx", Repo: "nginx", Tag: "1.31", Version: "1.31", Arch: "amd64"},
+				img:     mkImg("nginx", "1.31", "1.31", "debian", "glibc"),
+				scanned: map[string][]Finding{"grype": {}},
+				report:  ImageReport{Family: "nginx", Image: "nginx:1.31", OS: "debian", OSVersion: "13", Scanners: map[string]ScannerComparison{"grype": {Scanner: "grype", ScannerTotal: 10, Shared: 10, RecallPct: 100, SeverityAgree: 10, SeverityAgreePct: 100}}},
+			},
+			{
+				pinned:  PinnedImage{Family: "nginx", Repo: "nginx", Tag: "1.31-alpine", Version: "1.31", Arch: "amd64"},
+				img:     mkImg("nginx", "1.31-alpine", "1.31", "alpine", "musl"),
+				scanned: map[string][]Finding{},
+				report: ImageReport{
+					Family:        "nginx",
+					Image:         "nginx:1.31-alpine",
+					OS:            "alpine",
+					OSVersion:     "3.24",
+					Scanners:      map[string]ScannerComparison{},
+					ScannerErrors: map[string]string{"grype": "exit status 1\nregistry timeout"},
+				},
+			},
+		},
+	}
+
+	picks := buildFamilyPicks([]string{"python", "nginx"}, byFamily, []string{"grype"}, cycles, nil, nil, "2026-12-28T00:00:00Z", asOf)
+	if len(picks) != 2 {
+		t.Fatalf("got %d picks: %+v", len(picks), picks)
+	}
+	if picks[0].Family != "python" || picks[0].Incomplete == "" || picks[0].CurrentPick != "" {
+		t.Fatalf("partial family should be marked incomplete without a pick: %+v", picks[0])
+	}
+	if picks[1].Family != "nginx" || picks[1].Incomplete != "" || picks[1].CurrentPick == "" || picks[1].GrypeIncomplete == "" || picks[1].GrypeFixablePick != "" {
+		t.Fatalf("partial grype family should keep OSV pick and mark grype incomplete: %+v", picks[1])
+	}
+
+	md := renderMarkdown(Report{
+		GeneratedAt: "2026-12-28T00:00:00Z",
+		CapturedAt:  "2026-12-28",
+		Scanners:    []string{"grype"},
+		Images:      []ImageReport{byFamily["python"][0].report, byFamily["python"][1].report, byFamily["nginx"][0].report, byFamily["nginx"][1].report},
+		Families:    picks,
+	})
+	if !strings.Contains(md, "ERROR: exit status 1 registry timeout | n/a | n/a") {
+		t.Fatalf("failed grype scan was not rendered as ERROR:\n%s", md)
+	}
+	if strings.Contains(md, "| `nginx:1.31-alpine` | alpine 3.24 | 0.0 | 0 (0) | 0 / 0 | 0 / 0") {
+		t.Fatalf("failed grype scan rendered as 0 / 0:\n%s", md)
+	}
+	if !strings.Contains(md, "- **Scanner errors (grype):** 1 image failed") {
+		t.Fatalf("missing scanner errors summary:\n%s", md)
+	}
+	if !strings.Contains(md, "| `python` | incomplete (1 of 2 images failed lookup) |") {
+		t.Fatalf("missing incomplete family row:\n%s", md)
+	}
+	if !strings.Contains(md, "incomplete (1 of 2 images failed grype scan)") {
+		t.Fatalf("missing incomplete grype column:\n%s", md)
 	}
 }

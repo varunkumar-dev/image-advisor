@@ -41,10 +41,11 @@ var officialHosts = map[string]bool{
 }
 
 var archAliases = map[string]string{
-	"x86_64":  "amd64",
-	"x64":     "amd64",
-	"aarch64": "arm64",
-	"arm64v8": "arm64",
+	"x86_64":   "amd64",
+	"x64":      "amd64",
+	"aarch64":  "arm64",
+	"arm64v8":  "arm64",
+	"arm64/v8": "arm64",
 }
 
 // Document is a parsed OpenVEX v0.2.0 document.
@@ -80,7 +81,7 @@ type Subcomponent struct {
 	Identifiers map[string]string `json:"identifiers,omitempty"`
 }
 
-// Product identifies an image (by OCI purl or digest-pinned reference).
+// Product identifies an image (by OCI/Docker purl or digest-pinned reference).
 type Product struct {
 	ID            string            `json:"@id"`
 	Identifiers   map[string]string `json:"identifiers,omitempty"`
@@ -90,7 +91,7 @@ type Product struct {
 // Target describes one pinned image build being evaluated against VEX statements.
 type Target struct {
 	Repo           string
-	Tag            string // retained for diagnostics; suppression requires a pinned digest
+	Tag            string // used for fail-safe cancellations; suppression requires a pinned digest
 	Arch           string
 	IndexDigest    string
 	PlatformDigest string
@@ -117,70 +118,170 @@ func LoadFile(path string) (Document, error) {
 	return Parse(b)
 }
 
-// NotAffected returns the sorted vulnerability IDs whose latest valid OpenVEX
-// statement for target has status "not_affected". Suppression requires a
-// digest-pinned canonical product match (without narrower subcomponents), a
-// valid timestamp, and a valid OpenVEX justification or impact statement.
-// Ambiguous equal-timestamp conflicts fail safe and retain the finding.
-func NotAffected(docs []Document, target Target) []string {
-	type decision struct {
-		status    string
-		valid     bool
-		ambiguous bool
-		ts        time.Time
+// MatchesAny reports whether at least one valid statement in docs strictly
+// matches target (a digest-pinned canonical whole-product match).
+func MatchesAny(docs []Document, target Target) bool {
+	for _, doc := range docs {
+		if strings.TrimSpace(doc.Context) != PredicateType {
+			continue
+		}
+		_, docHasTS := parseTime(doc.Timestamp)
+		for _, st := range doc.Statements {
+			if _, ok := parseTime(st.Timestamp); !ok && !docHasTS {
+				continue
+			}
+			status := strings.ToLower(strings.TrimSpace(st.Status))
+			if !validStatuses[status] {
+				continue
+			}
+			if status == "not_affected" {
+				just := strings.ToLower(strings.TrimSpace(st.Justification))
+				impact := strings.TrimSpace(st.ImpactStatement)
+				if (just != "" && !validJustifications[just]) || (just == "" && impact == "") {
+					continue
+				}
+			}
+			if matchesAnyStrict(st.Products, target) {
+				return true
+			}
+		}
 	}
-	latest := map[string]decision{}
+	return false
+}
+
+// NotAffected returns the sorted vulnerability IDs whose latest valid OpenVEX
+// statement for target has status "not_affected".
+//
+// Matching is deliberately asymmetric and fail-safe:
+//   - Suppressing a finding ("not_affected") requires a strict digest-pinned
+//     canonical whole-product match (no subcomponents), a valid timestamp, and
+//     a valid OpenVEX justification or impact statement.
+//   - Cancelling a suppression ("affected" or "under_investigation") uses
+//     permissive matching so a later retraction referencing a tag, subcomponent,
+//     or previously bound product @id URI always revokes the earlier exclusion.
+func NotAffected(docs []Document, target Target) []string {
+	// Record every product @id URI that strictly matched target so a later
+	// retraction naming only that @id URI can cancel the prior suppression.
+	boundIDs := map[string]bool{}
+	for _, doc := range docs {
+		if strings.TrimSpace(doc.Context) != PredicateType {
+			continue
+		}
+		for _, st := range doc.Statements {
+			for _, p := range st.Products {
+				if id := strings.TrimSpace(p.ID); id != "" && matchesProductStrict(p, target) {
+					boundIDs[id] = true
+				}
+			}
+		}
+	}
+
+	type suppression struct {
+		ids []string
+		ts  time.Time
+	}
+	var suppressions []suppression
+	// First pass: collect every valid strict not_affected statement.
 	for _, doc := range docs {
 		if strings.TrimSpace(doc.Context) != PredicateType {
 			continue
 		}
 		docTS, docHasTS := parseTime(doc.Timestamp)
 		for _, st := range doc.Statements {
-			if !matchesAny(st.Products, target) {
+			status := strings.ToLower(strings.TrimSpace(st.Status))
+			if status != "not_affected" {
+				continue
+			}
+			if !matchesAnyStrict(st.Products, target) {
 				continue
 			}
 			ts, ok := parseTime(st.Timestamp)
 			if !ok {
 				if !docHasTS {
-					continue // timestamp required for unambiguous precedence
+					continue
 				}
 				ts = docTS
 			}
-			status := strings.ToLower(strings.TrimSpace(st.Status))
-			if !validStatuses[status] {
-				continue
-			}
 			just := strings.ToLower(strings.TrimSpace(st.Justification))
 			impact := strings.TrimSpace(st.ImpactStatement)
-			valid := false
-			if status == "not_affected" {
-				if just != "" && !validJustifications[just] {
-					continue // reject unknown justification enum values
-				}
-				valid = just != "" || impact != ""
+			if just != "" && !validJustifications[just] {
+				continue
 			}
-			for _, id := range vulnIDs(st.Vulnerability) {
-				cur, seen := latest[id]
-				switch {
-				case !seen || ts.After(cur.ts):
-					latest[id] = decision{status: status, valid: valid, ts: ts}
-				case ts.Equal(cur.ts):
-					if cur.status != status || cur.valid != valid {
-						cur.ambiguous = true
-						latest[id] = cur
-					}
-				}
+			if just == "" && impact == "" {
+				continue
+			}
+			if ids := vulnIDs(st.Vulnerability); len(ids) > 0 {
+				suppressions = append(suppressions, suppression{ids: ids, ts: ts})
 			}
 		}
 	}
-	var out []string
-	for id, d := range latest {
-		if !d.ambiguous && d.status == "not_affected" && d.valid {
-			out = append(out, id)
+	if len(suppressions) == 0 {
+		return nil
+	}
+
+	// Second pass: any non-not_affected statement that could cover target at an
+	// equal, later, or missing timestamp cancels any overlapping suppression
+	// (including aliases linked by either statement) so retractions fail safe.
+	type retraction struct {
+		ids   []string
+		ts    time.Time
+		hasTS bool
+	}
+	var retractions []retraction
+	for _, doc := range docs {
+		if strings.TrimSpace(doc.Context) != PredicateType {
+			continue
 		}
+		docTS, docHasTS := parseTime(doc.Timestamp)
+		for _, st := range doc.Statements {
+			status := strings.ToLower(strings.TrimSpace(st.Status))
+			if status == "not_affected" || !validStatuses[status] {
+				continue
+			}
+			if !matchesAnyLoose(st.Products, target, boundIDs) {
+				continue
+			}
+			ts, hasTS := parseTime(st.Timestamp)
+			if !hasTS && docHasTS {
+				ts, hasTS = docTS, true
+			}
+			if ids := vulnIDs(st.Vulnerability); len(ids) > 0 {
+				retractions = append(retractions, retraction{ids: ids, ts: ts, hasTS: hasTS})
+			}
+		}
+	}
+
+	kept := map[string]bool{}
+	for _, sup := range suppressions {
+		cancelled := false
+		for _, ret := range retractions {
+			if (!ret.hasTS || !ret.ts.Before(sup.ts)) && sharesID(sup.ids, ret.ids) {
+				cancelled = true
+				break
+			}
+		}
+		if !cancelled {
+			for _, id := range sup.ids {
+				kept[id] = true
+			}
+		}
+	}
+
+	out := make([]string, 0, len(kept))
+	for id := range kept {
+		out = append(out, id)
 	}
 	slices.Sort(out)
 	return out
+}
+
+func sharesID(a, b []string) bool {
+	for _, x := range a {
+		if slices.Contains(b, x) {
+			return true
+		}
+	}
+	return false
 }
 
 func vulnIDs(v Vulnerability) []string {
@@ -234,25 +335,41 @@ func parseTime(s string) (time.Time, bool) {
 	return t, true
 }
 
-func matchesAny(products []Product, target Target) bool {
+func matchesAnyStrict(products []Product, target Target) bool {
 	for _, p := range products {
-		if matchesProduct(p, target) {
+		if matchesProductStrict(p, target) {
 			return true
 		}
 	}
 	return false
 }
 
-// matchesProduct checks that a product statement applies cleanly to the whole
-// target image build. Statements narrowed to subcomponents are not applied
-// image-wide because image-advisor cannot prove no other package is affected.
-// Every image identifier present on the product must agree and match target.
-func matchesProduct(p Product, target Target) bool {
+func matchesAnyLoose(products []Product, target Target, boundIDs map[string]bool) bool {
+	for _, p := range products {
+		if matchesProductLoose(p, target, boundIDs) {
+			return true
+		}
+	}
+	return false
+}
+
+// isWebLabel reports whether id is a generic web URI (http/https) used as an
+// OpenVEX product label rather than a container image reference.
+func isWebLabel(id string) bool {
+	lower := strings.ToLower(strings.TrimSpace(id))
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+}
+
+// matchesProductStrict checks that a product statement applies cleanly to the
+// whole target image build. Statements narrowed to subcomponents are excluded.
+// A web-URI @id is allowed as a label when a digest-pinned image identifier is
+// present in identifiers; all image identifiers present must agree and match.
+func matchesProductStrict(p Product, target Target) bool {
 	if len(p.Subcomponents) > 0 {
 		return false
 	}
 	var ids []string
-	if id := strings.TrimSpace(p.ID); id != "" {
+	if id := strings.TrimSpace(p.ID); id != "" && !isWebLabel(id) {
 		ids = append(ids, id)
 	}
 	for k, v := range p.Identifiers {
@@ -269,33 +386,77 @@ func matchesProduct(p Product, target Target) bool {
 		return false
 	}
 	for _, id := range ids {
-		if !matchesID(id, target) {
+		if !matchesIDStrict(id, target) {
 			return false
 		}
 	}
 	return true
 }
 
-func matchesID(raw string, target Target) bool {
+// matchesProductLoose reports whether a non-not_affected statement could cover
+// target — allowing tags, subcomponents, unpinned repo refs, or a product @id
+// URI previously bound to target.
+func matchesProductLoose(p Product, target Target, boundIDs map[string]bool) bool {
+	if id := strings.TrimSpace(p.ID); id != "" {
+		if boundIDs[id] || matchesIDLoose(id, target) {
+			return true
+		}
+	}
+	for _, v := range p.Identifiers {
+		if v = strings.TrimSpace(v); v != "" && matchesIDLoose(v, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesIDStrict(raw string, target Target) bool {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return false
 	}
-	// Strip fragment, keep query for purl qualifier checks.
 	beforeFrag, _, _ := strings.Cut(raw, "#")
 	base, rawQuery, hasQuery := strings.Cut(beforeFrag, "?")
 
 	if strings.HasPrefix(base, "pkg:") {
-		return matchesPURL(base, rawQuery, hasQuery, target)
+		return matchesPURLStrict(base, rawQuery, hasQuery, target)
 	}
 	if hasQuery {
 		return false
 	}
-	return matchesImageRef(base, target)
+	return matchesImageRefStrict(base, target)
 }
 
-func matchesPURL(base, rawQuery string, hasQuery bool, target Target) bool {
-	rest, ok := strings.CutPrefix(base, "pkg:oci/")
+func matchesIDLoose(raw string, target Target) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return false
+	}
+	if matchesIDStrict(raw, target) {
+		return true
+	}
+	beforeFrag, _, _ := strings.Cut(raw, "#")
+	base, rawQuery, hasQuery := strings.Cut(beforeFrag, "?")
+	if strings.HasPrefix(base, "pkg:") {
+		return matchesPURLLoose(base, rawQuery, hasQuery, target)
+	}
+	// Strip optional @digest or :tag and check canonical repo/tag.
+	if namePart, rawDigest, ok := strings.Cut(base, "@"); ok {
+		digest, err := url.PathUnescape(rawDigest)
+		if err != nil || !digestMatches(digest, target) {
+			return false
+		}
+		namePart = stripTag(namePart)
+		return canonicalOfficialRepo(namePart, target.Repo)
+	}
+	if namePart, tag, ok := splitTag(base); ok {
+		return canonicalOfficialRepo(namePart, target.Repo) && (target.Tag == "" || tag == target.Tag)
+	}
+	return canonicalOfficialRepo(base, target.Repo)
+}
+
+func matchesPURLStrict(base, rawQuery string, hasQuery bool, target Target) bool {
+	rest, ok := cutContainerPURL(base)
 	if !ok {
 		return false
 	}
@@ -304,19 +465,59 @@ func matchesPURL(base, rawQuery string, hasQuery bool, target Target) bool {
 		return false // tag-only or unpinned purl cannot suppress
 	}
 	digest, err := url.PathUnescape(rawDigest)
-	if err != nil {
-		return false
-	}
-	if !digestMatches(digest, target) {
+	if err != nil || !digestMatches(digest, target) {
 		return false
 	}
 	namePart, err = url.PathUnescape(namePart)
-	if err != nil {
+	if err != nil || !canonicalOfficialRepo(namePart, target.Repo) {
 		return false
 	}
-	if !canonicalOfficialRepo(namePart, target.Repo) {
+	return qualifiersMatch(rawQuery, hasQuery, target)
+}
+
+func matchesPURLLoose(base, rawQuery string, hasQuery bool, target Target) bool {
+	rest, ok := cutContainerPURL(base)
+	if !ok {
 		return false
 	}
+	namePart, verPart, hasVer := strings.Cut(rest, "@")
+	var err error
+	if namePart, err = url.PathUnescape(namePart); err != nil || !canonicalOfficialRepo(namePart, target.Repo) {
+		return false
+	}
+	if hasVer {
+		ver, err := url.PathUnescape(verPart)
+		if err != nil {
+			return false
+		}
+		if strings.HasPrefix(strings.ToLower(ver), "sha256:") {
+			if !digestMatches(ver, target) {
+				return false
+			}
+		} else if target.Tag != "" && ver != target.Tag {
+			return false
+		}
+	} else if hasQuery && rawQuery != "" {
+		if q, err := url.ParseQuery(rawQuery); err == nil {
+			if tag := strings.TrimSpace(q.Get("tag")); tag != "" && target.Tag != "" && tag != target.Tag {
+				return false
+			}
+		}
+	}
+	return qualifiersMatch(rawQuery, hasQuery, target)
+}
+
+func cutContainerPURL(base string) (string, bool) {
+	if rest, ok := strings.CutPrefix(base, "pkg:oci/"); ok {
+		return rest, true
+	}
+	if rest, ok := strings.CutPrefix(base, "pkg:docker/"); ok {
+		return rest, true
+	}
+	return "", false
+}
+
+func qualifiersMatch(rawQuery string, hasQuery bool, target Target) bool {
 	if !hasQuery || rawQuery == "" {
 		return true
 	}
@@ -325,7 +526,7 @@ func matchesPURL(base, rawQuery string, hasQuery bool, target Target) bool {
 		return false
 	}
 	if repoURL := strings.TrimSpace(q.Get("repository_url")); repoURL != "" {
-		if !canonicalOfficialRepo(repoURL, target.Repo) {
+		if !canonicalOfficialRepoURL(repoURL, target.Repo) {
 			return false
 		}
 	}
@@ -349,27 +550,32 @@ func matchesPURL(base, rawQuery string, hasQuery bool, target Target) bool {
 	return true
 }
 
-func matchesImageRef(ref string, target Target) bool {
+func matchesImageRefStrict(ref string, target Target) bool {
 	namePart, rawDigest, ok := strings.Cut(ref, "@")
 	if !ok {
 		return false // tag-only references cannot suppress findings
 	}
 	digest, err := url.PathUnescape(rawDigest)
-	if err != nil {
+	if err != nil || !digestMatches(digest, target) {
 		return false
 	}
-	if !digestMatches(digest, target) {
-		return false
+	return canonicalOfficialRepo(stripTag(namePart), target.Repo)
+}
+
+func stripTag(namePart string) string {
+	if n, _, ok := splitTag(namePart); ok {
+		return n
 	}
-	// Strip an optional :tag before the @digest (e.g. python:3.15-slim@sha256:...).
-	if slash := strings.LastIndex(namePart, "/"); slash >= 0 {
-		if colon := strings.LastIndex(namePart[slash+1:], ":"); colon >= 0 {
-			namePart = namePart[:slash+1+colon]
-		}
-	} else if colon := strings.LastIndex(namePart, ":"); colon >= 0 {
-		namePart = namePart[:colon]
+	return namePart
+}
+
+func splitTag(ref string) (namePart, tag string, ok bool) {
+	slash := strings.LastIndex(ref, "/")
+	colon := strings.LastIndex(ref, ":")
+	if colon > slash && colon > 0 && colon < len(ref)-1 {
+		return ref[:colon], ref[colon+1:], true
 	}
-	return canonicalOfficialRepo(namePart, target.Repo)
+	return ref, "", false
 }
 
 func digestMatches(digest string, target Target) bool {
@@ -407,7 +613,32 @@ func canonicalOfficialRepo(namePart, repo string) bool {
 	switch strings.ToLower(host) {
 	case "public.ecr.aws":
 		return path == "docker/library/"+repo
+	case "docker.io", "index.docker.io", "registry-1.docker.io":
+		return path == repo || path == "library/"+repo
 	default:
 		return path == "library/"+repo
+	}
+}
+
+// canonicalOfficialRepoURL accepts canonical official repository URLs both with
+// and without the trailing image name (e.g. index.docker.io/library as emitted
+// by vexctl, or index.docker.io/library/python).
+func canonicalOfficialRepoURL(repoURL, repo string) bool {
+	repoURL = strings.Trim(strings.TrimSpace(repoURL), "/")
+	if canonicalOfficialRepo(repoURL, repo) {
+		return true
+	}
+	if repoURL == "library" {
+		return true
+	}
+	host, path, ok := strings.Cut(repoURL, "/")
+	if !ok || !officialHosts[strings.ToLower(host)] {
+		return false
+	}
+	switch strings.ToLower(host) {
+	case "public.ecr.aws":
+		return path == "docker/library"
+	default:
+		return path == "library"
 	}
 }

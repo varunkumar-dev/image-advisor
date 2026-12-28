@@ -525,12 +525,20 @@ func score(i model.Image, s model.Snapshot, archs []string, w weights, asOf time
 		b := shared
 		if hasRuntimeSupport {
 			sup := rtSup
-			osEOL := p.OSEOL
-			if osEOL == "" && !hasPlatformOSEOL {
-				osEOL = i.OSEOL
+			platOS := p.OS
+			if platOS == "" {
+				platOS = i.OS
 			}
-			if osT, err := time.Parse(dateLayout, osEOL); err == nil {
-				sup = min(sup, clamp(days(asOf, osT)/30.4/12))
+			if platOS != "scratch" {
+				osEOL := p.OSEOL
+				if osEOL == "" && !hasPlatformOSEOL {
+					osEOL = i.OSEOL
+				}
+				if osT, err := time.Parse(dateLayout, osEOL); err == nil {
+					sup = min(sup, clamp(days(asOf, osT)/30.4/12))
+				} else {
+					sup = 0
+				}
 			}
 			b.Support = w.support * sup
 		}
@@ -1045,6 +1053,8 @@ func warnings(ranked []model.Scored, shown int, mixed bool, r model.Request) []s
 	}
 	if pick.Supported == "" {
 		out = append(out, "No support end date is published for this image, so it scores 0 for support. Check the project's own support policy.")
+	} else if pick.OSSupported == "" && strings.TrimSpace(pick.OS) != "scratch" {
+		out = append(out, "No support end date is published for the Linux distribution in this image, so it scores 0 for support. Check the distribution's support policy.")
 	}
 	if attacked(pick) {
 		out = append(out, "The pick contains a known-exploited vulnerability with no fix yet: "+strings.Join(pick.Vulns.KnownExploited, ", ")+".")

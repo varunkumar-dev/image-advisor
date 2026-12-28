@@ -140,3 +140,253 @@ func TestParseRejectsNonOpenVEX(t *testing.T) {
 		}
 	}
 }
+
+func TestWithdrawnVEXStatements(t *testing.T) {
+	target := Target{Repo: "python", Tag: "3.15-slim", Arch: "amd64", IndexDigest: "sha256:index1", PlatformDigest: "sha256:plat1"}
+	doc, err := Parse([]byte(`{
+		"@context": "https://openvex.dev/ns/v0.2.0",
+		"@id": "https://example.org/vex/retract",
+		"author": "test",
+		"timestamp": "2026-12-27T00:00:00Z",
+		"version": 1,
+		"statements": [
+			{
+				"vulnerability": {"name": "CVE-2026-101"},
+				"timestamp": "2026-12-27T01:00:00Z",
+				"products": [{"@id": "pkg:oci/python@sha256:index1"}],
+				"status": "not_affected",
+				"justification": "vulnerable_code_not_present"
+			},
+			{
+				"vulnerability": {"name": "CVE-2026-101"},
+				"timestamp": "2026-12-27T02:00:00Z",
+				"products": [{"@id": "python:3.15-slim"}],
+				"status": "affected"
+			},
+			{
+				"vulnerability": {"name": "CVE-2026-102"},
+				"timestamp": "2026-12-27T01:00:00Z",
+				"products": [{"@id": "pkg:oci/python@sha256:index1"}],
+				"status": "not_affected",
+				"justification": "vulnerable_code_not_present"
+			},
+			{
+				"vulnerability": {"name": "CVE-2026-102"},
+				"timestamp": "2026-12-27T02:00:00Z",
+				"products": [{
+					"@id": "pkg:oci/python@sha256:index1",
+					"subcomponents": [{"@id": "pkg:golang/stdlib@1.24.6"}]
+				}],
+				"status": "affected"
+			},
+			{
+				"vulnerability": {"name": "CVE-2026-103"},
+				"timestamp": "2026-12-27T01:00:00Z",
+				"products": [{
+					"@id": "https://example.org/products/python-3.15-slim",
+					"identifiers": {"purl": "pkg:oci/python@sha256:index1"}
+				}],
+				"status": "not_affected",
+				"justification": "component_not_present"
+			},
+			{
+				"vulnerability": {"name": "CVE-2026-103"},
+				"timestamp": "2026-12-27T02:00:00Z",
+				"products": [{"@id": "https://example.org/products/python-3.15-slim"}],
+				"status": "affected"
+			},
+			{
+				"vulnerability": {"name": "CVE-2026-104"},
+				"timestamp": "2026-12-27T01:00:00Z",
+				"products": [{"@id": "pkg:oci/python@sha256:index1"}],
+				"status": "not_affected",
+				"justification": "component_not_present"
+			},
+			{
+				"vulnerability": {"name": "CVE-2026-104"},
+				"timestamp": "2026-12-27T02:00:00Z",
+				"products": [{
+					"@id": "https://example.org/retraction/104",
+					"identifiers": {"purl": "pkg:docker/python@3.15-slim"}
+				}],
+				"status": "under_investigation"
+			},
+			{
+				"vulnerability": {"name": "CVE-2026-105"},
+				"timestamp": "2026-12-27T01:00:00Z",
+				"products": [{"@id": "pkg:oci/python@sha256:index1"}],
+				"status": "not_affected",
+				"justification": "component_not_present"
+			},
+			{
+				"vulnerability": {"name": "CVE-2026-105"},
+				"timestamp": "2026-12-27T02:00:00Z",
+				"products": [{"@id": "python:3.15-alpine"}],
+				"status": "affected"
+			},
+			{
+				"vulnerability": {"name": "CVE-2026-106"},
+				"timestamp": "2026-12-27T01:00:00Z",
+				"products": [{"@id": "pkg:oci/python@sha256:index1"}],
+				"status": "not_affected",
+				"justification": "component_not_present"
+			},
+			{
+				"vulnerability": {"name": "CVE-2026-106"},
+				"timestamp": "2026-12-27T02:00:00Z",
+				"products": [{"@id": "pkg:oci/python?tag=3.15-alpine"}],
+				"status": "affected"
+			},
+			{
+				"vulnerability": {"name": "CVE-2026-107"},
+				"timestamp": "2026-12-27T01:00:00Z",
+				"products": [{"@id": "pkg:oci/python@sha256:index1"}],
+				"status": "affected"
+			},
+			{
+				"vulnerability": {"name": "CVE-2026-107"},
+				"timestamp": "2026-12-27T03:00:00Z",
+				"products": [{"@id": "pkg:oci/python@sha256:index1"}],
+				"status": "not_affected",
+				"justification": "component_not_present"
+			},
+			{
+				"vulnerability": {"name": "CVE-2026-108", "aliases": ["GHSA-aaaa-bbbb-cccc"]},
+				"timestamp": "2026-12-27T01:00:00Z",
+				"products": [{"@id": "pkg:oci/python@sha256:index1"}],
+				"status": "not_affected",
+				"justification": "component_not_present"
+			},
+			{
+				"vulnerability": {"name": "GHSA-aaaa-bbbb-cccc"},
+				"timestamp": "2026-12-27T02:00:00Z",
+				"products": [{"@id": "python:3.15-slim"}],
+				"status": "affected"
+			}
+		]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Undated retraction in a separate document also cancels fail-safe.
+	undated, err := Parse([]byte(`{
+		"@context": "https://openvex.dev/ns/v0.2.0",
+		"@id": "https://example.org/vex/undated",
+		"author": "test",
+		"statements": [
+			{
+				"vulnerability": {"name": "CVE-2026-107"},
+				"products": [{"@id": "python:3.15-slim"}],
+				"status": "affected"
+			}
+		]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Without the undated doc: 101–104 are withdrawn; 105 & 106 (other tags) and 107 (re-asserted later) remain.
+	got := NotAffected([]Document{doc}, target)
+	want := []string{"CVE-2026-105", "CVE-2026-106", "CVE-2026-107"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("withdrawn check: got %v, want %v", got, want)
+	}
+	// With the undated retraction: 107 is also cancelled.
+	got = NotAffected([]Document{doc, undated}, target)
+	want = []string{"CVE-2026-105", "CVE-2026-106"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("undated retraction: got %v, want %v", got, want)
+	}
+}
+
+func TestCommonOpenVEXProductFormatsAndMatchesAny(t *testing.T) {
+	target := Target{Repo: "python", Tag: "3.15-slim", Arch: "amd64", IndexDigest: "sha256:index1", PlatformDigest: "sha256:plat1"}
+	doc, err := Parse([]byte(`{
+		"@context": "https://openvex.dev/ns/v0.2.0",
+		"@id": "https://example.org/vex/formats",
+		"author": "test",
+		"timestamp": "2026-12-27T00:00:00Z",
+		"version": 1,
+		"statements": [
+			{
+				"vulnerability": {"name": "CVE-2026-201"},
+				"products": [{"@id": "pkg:docker/python@sha256:index1"}],
+				"status": "not_affected",
+				"justification": "component_not_present"
+			},
+			{
+				"vulnerability": {"name": "CVE-2026-202"},
+				"products": [{"@id": "pkg:docker/library/python@sha256%3Aplat1?platform=linux/amd64"}],
+				"status": "not_affected",
+				"justification": "component_not_present"
+			},
+			{
+				"vulnerability": {"name": "CVE-2026-203"},
+				"products": [{"@id": "pkg:oci/python@sha256:index1?repository_url=index.docker.io/library"}],
+				"status": "not_affected",
+				"justification": "component_not_present"
+			},
+			{
+				"vulnerability": {"name": "CVE-2026-204"},
+				"products": [{
+					"@id": "https://example.org/products/python-3.15-slim",
+					"identifiers": {
+						"purl": "pkg:oci/python@sha256%3Aindex1?repository_url=docker.io/library",
+						"cpe23": "cpe:2.3:a:python:python:3.15:*:*:*:*:*:*:*"
+					}
+				}],
+				"status": "not_affected",
+				"justification": "component_not_present"
+			},
+			{
+				"vulnerability": {"name": "CVE-2026-291"},
+				"products": [{"@id": "pkg:docker/acme/python@sha256:index1"}],
+				"status": "not_affected",
+				"justification": "component_not_present"
+			},
+			{
+				"vulnerability": {"name": "CVE-2026-292"},
+				"products": [{"@id": "pkg:oci/python@sha256:index1?repository_url=index.docker.io/library/nginx"}],
+				"status": "not_affected",
+				"justification": "component_not_present"
+			},
+			{
+				"vulnerability": {"name": "CVE-2026-293"},
+				"products": [{"@id": "https://example.org/products/python-3.15-slim"}],
+				"status": "not_affected",
+				"justification": "component_not_present"
+			},
+			{
+				"vulnerability": {"name": "CVE-2026-294"},
+				"products": [{"@id": "pkg:docker/python@3.15-slim"}],
+				"status": "not_affected",
+				"justification": "component_not_present"
+			}
+		]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := NotAffected([]Document{doc}, target)
+	want := []string{"CVE-2026-201", "CVE-2026-202", "CVE-2026-203", "CVE-2026-204"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("formats: got %v, want %v", got, want)
+	}
+	if !MatchesAny([]Document{doc}, target) {
+		t.Fatal("MatchesAny = false, want true")
+	}
+
+	tagOnly, err := Parse([]byte(`{
+		"@context": "https://openvex.dev/ns/v0.2.0",
+		"timestamp": "2026-12-27T00:00:00Z",
+		"statements": [
+			{"vulnerability": {"name": "CVE-2026-300"}, "products": [{"@id": "python:3.15-slim"}], "status": "not_affected", "justification": "component_not_present"},
+			{"vulnerability": {"name": "CVE-2026-301"}, "products": [{"@id": "pkg:oci/python@sha256:index1"}], "status": "not_affected"}
+		]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if MatchesAny([]Document{tagOnly}, target) {
+		t.Fatal("MatchesAny returned true for tag-only / missing-justification statements")
+	}
+}

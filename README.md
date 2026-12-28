@@ -220,7 +220,7 @@ Vulnerabilities with no fix yet are left out because Debian and Ubuntu list them
 
 An image with a vulnerability that's being used in attacks and has no fix yet only comes first when no other image compared fits, whatever its score. Then the answer warns you, and says so if there are more it could have looked at.
 
-Otherwise the highest score wins. Except under `--priority size`, a glibc image within 3 points of a non-glibc leader wins for compatibility; among images with the same libc, the higher score still wins. Exact score ties are decided by glibc then the smaller download (or the smaller download first under `--priority size`), and the answer says so. If nobody publishes a support date for the runtime, the image stays in but gets 0 for support and a warning.
+Otherwise the highest score wins. Except under `--priority size`, a glibc image within 3 points of a non-glibc leader wins for compatibility; among images with the same libc, the higher score still wins. Exact score ties are decided by glibc then the smaller download (or the smaller download first under `--priority size`), and the answer says so. If nobody publishes a support date for the runtime or the Linux distribution underneath (other than `scratch`), the image stays in but gets 0 for support and a warning.
 
 ## Where the facts come from
 

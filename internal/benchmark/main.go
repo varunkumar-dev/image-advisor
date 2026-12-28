@@ -129,8 +129,10 @@ type ImageReport struct {
 // FamilyPick compares recommendations under different scoring inputs.
 type FamilyPick struct {
 	Family             string  `json:"family"`
-	CurrentPick        string  `json:"current_pick"`
-	CurrentScore       float64 `json:"current_score"`
+	Incomplete         string  `json:"incomplete,omitempty"`
+	GrypeIncomplete    string  `json:"grype_incomplete,omitempty"`
+	CurrentPick        string  `json:"current_pick,omitempty"`
+	CurrentScore       float64 `json:"current_score,omitempty"`
 	CurrentRunnerUp    string  `json:"current_runner_up,omitempty"`
 	CurrentRunnerScore float64 `json:"current_runner_score,omitempty"`
 	GrypeFixablePick   string  `json:"grype_fixable_pick,omitempty"`
@@ -297,6 +299,7 @@ func run(corpusPath, scannerSpec, familyFilter, cacheDir string, useEPSS bool, j
 		}
 		line := official.Line(contents.OSVersion, support[distributions[contents.OS]])
 		plat := contents.Platform
+		plat.OS = contents.OS
 		plat.OSEOL = line.EOL
 		plat.PackageCount = contents.PackageCount
 		plat.Packages = contents.Packages
@@ -392,69 +395,7 @@ func run(corpusPath, scannerSpec, familyFilter, cacheDir string, useEPSS bool, j
 		rep.Images = append(rep.Images, it.report)
 	}
 
-	for _, fam := range familyOrder {
-		group := byFamily[fam]
-		var imgs []model.Image
-		var version, variant, arch string
-		homogeneous := true
-		grypeComplete := slices.Contains(activeScanners, "grype")
-		for _, it := range group {
-			if it.report.Error != "" {
-				grypeComplete = false
-				continue
-			}
-			if len(imgs) == 0 {
-				version, variant, arch = it.pinned.Version, it.pinned.Variant, it.pinned.Arch
-			} else if it.pinned.Version != version || it.pinned.Variant != variant || it.pinned.Arch != arch {
-				homogeneous = false
-			}
-			if _, ok := it.scanned["grype"]; !ok {
-				grypeComplete = false
-			}
-			imgs = append(imgs, it.img)
-		}
-		if len(imgs) == 0 || !homogeneous {
-			continue
-		}
-		if arch == "" {
-			arch = "amd64"
-		}
-		snap := model.Snapshot{
-			CheckedAt: rep.GeneratedAt,
-			KEV:       kev,
-			Images:    imgs,
-			Families: map[string]model.Family{
-				fam: {Repo: fam, Cycles: support[fam], DefaultVariant: variant},
-			},
-		}
-		req, err := engine.Normalize(model.Request{Family: fam, Version: version, Variant: variant, Arch: []string{arch}})
-		if err != nil {
-			continue
-		}
-		fp := FamilyPick{Family: fam}
-		if res, err := engine.Recommend(snap, req, asOf); err == nil && res.Pick != nil {
-			fp.CurrentPick = res.Pick.Image
-			fp.CurrentScore = res.Pick.Score
-			if len(res.RunnersUp) > 0 {
-				fp.CurrentRunnerUp = res.RunnersUp[0].Image
-				fp.CurrentRunnerScore = res.RunnersUp[0].Score
-			}
-		}
-		if grypeComplete {
-			gSnap := withScannerVulns(snap, group, "grype")
-			if res, err := engine.Recommend(gSnap, req, asOf); err == nil && res.Pick != nil {
-				fp.GrypeFixablePick = res.Pick.Image
-				fp.GrypeFixableScore = res.Pick.Score
-			}
-			if epssMap != nil {
-				fp.GrypeEPSSPick, fp.GrypeEPSSScore = shadowEPSSPick(gSnap.Images, support[fam], kev, epssMap, asOf)
-			}
-		}
-		if epssMap != nil {
-			fp.ShadowEPSSPick, fp.ShadowEPSSScore = shadowEPSSPick(imgs, support[fam], kev, epssMap, asOf)
-		}
-		rep.Families = append(rep.Families, fp)
-	}
+	rep.Families = buildFamilyPicks(familyOrder, byFamily, activeScanners, support, kev, epssMap, rep.GeneratedAt, asOf)
 
 	if jsonOut != "" {
 		jb, err := json.MarshalIndent(rep, "", "  ")
@@ -943,12 +884,20 @@ func shadowEPSSPick(imgs []model.Image, cycles []model.Cycle, kev []string, scor
 			if c.Name == img.Version {
 				if t, err := time.Parse("2006-01-02", c.EOL); err == nil {
 					s := clamp01(math.Floor(t.Sub(asOf).Hours()/24) / 30.4 / 24)
-					osEOL := p.OSEOL
-					if osEOL == "" {
-						osEOL = img.OSEOL
+					platOS := p.OS
+					if platOS == "" {
+						platOS = img.OS
 					}
-					if ot, err := time.Parse("2006-01-02", osEOL); err == nil {
-						s = min(s, clamp01(math.Floor(ot.Sub(asOf).Hours()/24)/30.4/12))
+					if platOS != "scratch" {
+						osEOL := p.OSEOL
+						if osEOL == "" {
+							osEOL = img.OSEOL
+						}
+						if ot, err := time.Parse("2006-01-02", osEOL); err == nil {
+							s = min(s, clamp01(math.Floor(ot.Sub(asOf).Hours()/24)/30.4/12))
+						} else {
+							s = 0
+						}
 					}
 					sup = 10.0 * s
 				}
@@ -982,6 +931,95 @@ func shadowEPSSPick(imgs []model.Image, cycles []model.Cycle, kev []string, scor
 	return best.img, best.score
 }
 
+func buildFamilyPicks(familyOrder []string, byFamily map[string][]rawItem, activeScanners []string, support map[string][]model.Cycle, kev []string, epssMap map[string]epss.Score, generatedAt string, asOf time.Time) []FamilyPick {
+	var out []FamilyPick
+	grypeEnabled := slices.Contains(activeScanners, "grype")
+	for _, fam := range familyOrder {
+		group := byFamily[fam]
+		if len(group) == 0 {
+			continue
+		}
+		version, variant, arch := group[0].pinned.Version, group[0].pinned.Variant, group[0].pinned.Arch
+		homogeneous := true
+		failedImages := 0
+		failedGrype := 0
+		var imgs []model.Image
+		for _, it := range group {
+			if it.pinned.Version != version || it.pinned.Variant != variant || it.pinned.Arch != arch {
+				homogeneous = false
+			}
+			if it.report.Error != "" {
+				failedImages++
+				continue
+			}
+			if grypeEnabled {
+				if _, ok := it.scanned["grype"]; !ok {
+					failedGrype++
+				}
+			}
+			imgs = append(imgs, it.img)
+		}
+		if !homogeneous {
+			continue
+		}
+		fp := FamilyPick{Family: fam}
+		if failedImages > 0 {
+			fp.Incomplete = fmt.Sprintf("%d of %d images failed lookup", failedImages, len(group))
+			out = append(out, fp)
+			continue
+		}
+		if arch == "" {
+			arch = "amd64"
+		}
+		snap := model.Snapshot{
+			CheckedAt: generatedAt,
+			KEV:       kev,
+			Images:    imgs,
+			Families: map[string]model.Family{
+				fam: {Repo: fam, Cycles: support[fam], DefaultVariant: variant},
+			},
+		}
+		req, err := engine.Normalize(model.Request{Family: fam, Version: version, Variant: variant, Arch: []string{arch}})
+		if err != nil {
+			continue
+		}
+		if res, err := engine.Recommend(snap, req, asOf); err == nil && res.Pick != nil {
+			fp.CurrentPick = res.Pick.Image
+			fp.CurrentScore = res.Pick.Score
+			if len(res.RunnersUp) > 0 {
+				fp.CurrentRunnerUp = res.RunnersUp[0].Image
+				fp.CurrentRunnerScore = res.RunnersUp[0].Score
+			}
+		}
+		if grypeEnabled {
+			if failedGrype > 0 {
+				fp.GrypeIncomplete = fmt.Sprintf("%d of %d images failed grype scan", failedGrype, len(group))
+			} else {
+				gSnap := withScannerVulns(snap, group, "grype")
+				if res, err := engine.Recommend(gSnap, req, asOf); err == nil && res.Pick != nil {
+					fp.GrypeFixablePick = res.Pick.Image
+					fp.GrypeFixableScore = res.Pick.Score
+				}
+				if epssMap != nil {
+					fp.GrypeEPSSPick, fp.GrypeEPSSScore = shadowEPSSPick(gSnap.Images, support[fam], kev, epssMap, asOf)
+				}
+			}
+		}
+		if epssMap != nil {
+			fp.ShadowEPSSPick, fp.ShadowEPSSScore = shadowEPSSPick(imgs, support[fam], kev, epssMap, asOf)
+		}
+		out = append(out, fp)
+	}
+	return out
+}
+
+func mdCell(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "|", "\\|")
+	return strings.TrimSpace(s)
+}
+
 func clamp01(v float64) float64 { return max(0, min(1, v)) }
 func round1(v float64) float64  { return math.Round(v*10) / 10 }
 
@@ -995,9 +1033,18 @@ func renderMarkdown(rep Report) string {
 		var totScan, totShared, totFixAgree, totFalseFix, totMissFix, totSevAgree, totWontFix, totNeg, totCPE int
 		var alpineScan, alpineShared, alpineSevAgree, alpineOSVUnfix, alpineScanUnfix int
 		var debScan, debShared, debSevAgree, debOSVUnfix, debScanUnfix int
+		var scanErrors int
 		for _, img := range rep.Images {
+			if img.Error != "" {
+				continue
+			}
+			if img.ScannerErrors[sc] != "" {
+				scanErrors++
+				continue
+			}
 			c, ok := img.Scanners[sc]
 			if !ok {
+				scanErrors++
 				continue
 			}
 			totScan += c.ScannerTotal
@@ -1040,7 +1087,15 @@ func renderMarkdown(rep Report) string {
 			pct(alpineSevAgree, alpineShared), alpineSevAgree, alpineShared)
 		fmt.Fprintf(&b, "- **Fixable agreement:** %d shared fixable, %d OSV-only fixable (false-fixable), %d scanner-only fixable\n", totFixAgree, totFalseFix, totMissFix)
 		fmt.Fprintf(&b, "- **Unfixed CVEs (Alpine):** OSV=%d vs. %s=%d | **(Debian/Ubuntu):** OSV=%d vs. %s=%d\n", alpineOSVUnfix, sc, alpineScanUnfix, debOSVUnfix, sc, debScanUnfix)
-		fmt.Fprintf(&b, "- **Noise & applicability signals (%s):** %d `wont-fix`, %d `Negligible`, %d `cpe-match`\n\n", sc, totWontFix, totNeg, totCPE)
+		fmt.Fprintf(&b, "- **Noise & applicability signals (%s):** %d `wont-fix`, %d `Negligible`, %d `cpe-match`\n", sc, totWontFix, totNeg, totCPE)
+		if scanErrors > 0 {
+			noun := "images"
+			if scanErrors == 1 {
+				noun = "image"
+			}
+			fmt.Fprintf(&b, "- **Scanner errors (%s):** %d %s failed and omitted from aggregates\n", sc, scanErrors, noun)
+		}
+		b.WriteString("\n")
 	}
 
 	// EPSS aggregate.
@@ -1080,7 +1135,11 @@ func renderMarkdown(rep Report) string {
 	}
 	for _, img := range rep.Images {
 		if img.Error != "" {
-			fmt.Fprintf(&b, "| `%s` | ERROR: %s |\n", img.Image, img.Error)
+			if primary != "" {
+				fmt.Fprintf(&b, "| `%s` | ERROR: %s | - | - | - | - | - | - | - |\n", img.Image, mdCell(img.Error))
+			} else {
+				fmt.Fprintf(&b, "| `%s` | ERROR: %s | - | - | - | - |\n", img.Image, mdCell(img.Error))
+			}
 			continue
 		}
 		epssCol := "n/a"
@@ -1088,12 +1147,21 @@ func renderMarkdown(rep Report) string {
 			epssCol = fmt.Sprintf("%.1f%% / %d", img.EPSS.MaxScore*100, img.EPSS.HighRisk)
 		}
 		if primary != "" {
-			c := img.Scanners[primary]
-			fmt.Fprintf(&b, "| `%s` | %s %s | %.1f | %d (%d) | %d / %d | %d / %d (%d/%d/%d) | %.1f%% | %.1f%% | %s |\n",
-				img.Image, img.OS, img.OSVersion, img.SizeMB, img.PackageCount, img.OSVPackages,
-				img.OSVPermanent, img.OSVFixable,
-				c.ScannerTotal, c.ScannerFixable, c.ScannerWontFix, c.ScannerNegligible, c.ScannerCPEMatches,
-				c.RecallPct, c.SeverityAgreePct, epssCol)
+			if errMsg := img.ScannerErrors[primary]; errMsg != "" {
+				fmt.Fprintf(&b, "| `%s` | %s %s | %.1f | %d (%d) | %d / %d | ERROR: %s | n/a | n/a | %s |\n",
+					img.Image, img.OS, img.OSVersion, img.SizeMB, img.PackageCount, img.OSVPackages,
+					img.OSVPermanent, img.OSVFixable, mdCell(errMsg), epssCol)
+			} else if c, ok := img.Scanners[primary]; !ok {
+				fmt.Fprintf(&b, "| `%s` | %s %s | %.1f | %d (%d) | %d / %d | ERROR: no scanner result | n/a | n/a | %s |\n",
+					img.Image, img.OS, img.OSVersion, img.SizeMB, img.PackageCount, img.OSVPackages,
+					img.OSVPermanent, img.OSVFixable, epssCol)
+			} else {
+				fmt.Fprintf(&b, "| `%s` | %s %s | %.1f | %d (%d) | %d / %d | %d / %d (%d/%d/%d) | %.1f%% | %.1f%% | %s |\n",
+					img.Image, img.OS, img.OSVersion, img.SizeMB, img.PackageCount, img.OSVPackages,
+					img.OSVPermanent, img.OSVFixable,
+					c.ScannerTotal, c.ScannerFixable, c.ScannerWontFix, c.ScannerNegligible, c.ScannerCPEMatches,
+					c.RecallPct, c.SeverityAgreePct, epssCol)
+			}
 		} else {
 			fmt.Fprintf(&b, "| `%s` | %s %s | %.1f | %d (%d) | %d / %d | %s |\n",
 				img.Image, img.OS, img.OSVersion, img.SizeMB, img.PackageCount, img.OSVPackages,
@@ -1107,12 +1175,22 @@ func renderMarkdown(rep Report) string {
 		b.WriteString("| Family | Current Pick (OSV Fixable) | Runner-Up | Grype Fixable Pick | Shadow EPSS (OSV) | Shadow EPSS (Grype) |\n")
 		b.WriteString("| --- | --- | --- | --- | --- | --- |\n")
 		for _, f := range rep.Families {
+			if f.Incomplete != "" {
+				fmt.Fprintf(&b, "| `%s` | incomplete (%s) | - | incomplete | incomplete | incomplete |\n", f.Family, mdCell(f.Incomplete))
+				continue
+			}
+			cur := "none"
+			if f.CurrentPick != "" {
+				cur = fmt.Sprintf("`%s` (%.1f)", f.CurrentPick, f.CurrentScore)
+			}
 			runner := "-"
 			if f.CurrentRunnerUp != "" {
 				runner = fmt.Sprintf("`%s` (%.1f)", f.CurrentRunnerUp, f.CurrentRunnerScore)
 			}
 			gFix := "-"
-			if f.GrypeFixablePick != "" {
+			if f.GrypeIncomplete != "" {
+				gFix = fmt.Sprintf("incomplete (%s)", mdCell(f.GrypeIncomplete))
+			} else if f.GrypeFixablePick != "" {
 				gFix = fmt.Sprintf("`%s` (%.1f)", f.GrypeFixablePick, f.GrypeFixableScore)
 			}
 			sEPSS := "-"
@@ -1120,11 +1198,13 @@ func renderMarkdown(rep Report) string {
 				sEPSS = fmt.Sprintf("`%s` (%.1f)", f.ShadowEPSSPick, f.ShadowEPSSScore)
 			}
 			gEPSS := "-"
-			if f.GrypeEPSSPick != "" {
+			if f.GrypeIncomplete != "" {
+				gEPSS = "incomplete"
+			} else if f.GrypeEPSSPick != "" {
 				gEPSS = fmt.Sprintf("`%s` (%.1f)", f.GrypeEPSSPick, f.GrypeEPSSScore)
 			}
-			fmt.Fprintf(&b, "| `%s` | `%s` (%.1f) | %s | %s | %s | %s |\n",
-				f.Family, f.CurrentPick, f.CurrentScore, runner, gFix, sEPSS, gEPSS)
+			fmt.Fprintf(&b, "| `%s` | %s | %s | %s | %s | %s |\n",
+				f.Family, cur, runner, gFix, sEPSS, gEPSS)
 		}
 	}
 	return b.String()

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/varunkumar-dev/image-advisor/internal/cache"
@@ -79,7 +80,7 @@ func (e *evidence) add(source string, i cache.Info) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.used[source] = true
-	if e.oldest.IsZero() || i.At.Before(e.oldest) {
+	if !i.At.IsZero() && (e.oldest.IsZero() || i.At.Before(e.oldest)) {
 		e.oldest = i.At
 	}
 	if t, ok := e.stale[source]; i.Stale && (!ok || i.At.Before(t)) {
@@ -110,7 +111,6 @@ func (a *Advisor) Recommend(ctx context.Context, req model.Request) (model.Resul
 			return model.Result{}, err
 		}
 		localVEX = append(localVEX, doc)
-		ev.add("OpenVEX", cache.Info{At: now})
 	}
 
 	s, support, err := a.describe(ctx, r.Family, asOf, ev)
@@ -121,8 +121,16 @@ func (a *Advisor) Recommend(ctx context.Context, req model.Request) (model.Resul
 	s.Images = engine.ExactTags(s.Images, r)
 	var notes []string
 	var skipped []model.Image
+	var localVEXMatched atomic.Bool
 	if !s.Families[r.Family].Deprecated {
-		notes, skipped = a.lookInside(ctx, &s, r, support, localVEX, asOf, ev)
+		notes, skipped = a.lookInside(ctx, &s, r, support, localVEX, &localVEXMatched, asOf, ev)
+		if len(localVEX) > 0 {
+			if localVEXMatched.Load() {
+				ev.add("OpenVEX", cache.Info{At: now})
+			} else {
+				notes = append(notes, "No statement in the OpenVEX file matched any compared image build. Statements must pin an official image by digest (not by tag alone) and apply to the whole image.")
+			}
+		}
 	}
 	s.CheckedAt = a.Now().UTC().Format(time.RFC3339)
 	res, err := engine.Recommend(s, r, asOf)
@@ -265,7 +273,7 @@ func (a *Advisor) describe(ctx context.Context, family string, asOf time.Time, e
 
 // lookInside fills in the images that could be recommended. An image that
 // cannot be checked is listed as unsupported.
-func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Request, support map[string][]model.Cycle, localVEX []vex.Document, asOf time.Time, ev *evidence) (notes []string, skipped []model.Image) {
+func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Request, support map[string][]model.Cycle, localVEX []vex.Document, localVEXMatched *atomic.Bool, asOf time.Time, ev *evidence) (notes []string, skipped []model.Image) {
 	todo := engine.Candidates(*s, r, asOf)
 	if len(todo) > maxLookups {
 		notes = append(notes, fmt.Sprintf("%d images fit the request; the first %d were compared, newest version first. Set version to narrow it down.", len(todo), maxLookups))
@@ -308,7 +316,7 @@ func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Req
 			s.Images = slices.Delete(s.Images, at, at+1)
 		}
 	}
-	results := a.look(ctx, todo, r.Arch, support, localVEX, asOf, ev, 0, report)
+	results := a.look(ctx, todo, r.Arch, support, localVEX, localVEXMatched, asOf, ev, 0, report)
 	settle(todo, results)
 
 	// Another distribution release can fit where the usual one does not, or be
@@ -343,7 +351,7 @@ func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Req
 			break
 		}
 		s.Images = append(s.Images, others...)
-		settle(others, a.look(ctx, others, r.Arch, support, localVEX, asOf, ev, looked, report))
+		settle(others, a.look(ctx, others, r.Arch, support, localVEX, localVEXMatched, asOf, ev, looked, report))
 		looked += len(others)
 		found = slices.ContainsFunc(s.Images, good)
 	}
@@ -374,7 +382,7 @@ type outcome struct {
 
 // look fills in several images at the same time. before is the number of images
 // that an earlier call has done.
-func (a *Advisor) look(ctx context.Context, images []model.Image, archs []string, support map[string][]model.Cycle, localVEX []vex.Document, asOf time.Time, ev *evidence, before int, report func(done, total int)) []outcome {
+func (a *Advisor) look(ctx context.Context, images []model.Image, archs []string, support map[string][]model.Cycle, localVEX []vex.Document, localVEXMatched *atomic.Bool, asOf time.Time, ev *evidence, before int, report func(done, total int)) []outcome {
 	results := make([]outcome, len(images))
 	report(before, before+len(images))
 	var (
@@ -387,7 +395,7 @@ func (a *Advisor) look(ctx context.Context, images []model.Image, archs []string
 		go func() {
 			defer wg.Done()
 			o := &results[n]
-			o.problem, o.err = a.fill(ctx, &images[n], archs, support, localVEX, asOf, ev)
+			o.problem, o.err = a.fill(ctx, &images[n], archs, support, localVEX, localVEXMatched, asOf, ev)
 			mu.Lock()
 			defer mu.Unlock()
 			done++
@@ -411,7 +419,7 @@ func firstLine(err error) string {
 var errIncomplete = errors.New("not every vulnerability detail could be read; ask again in a minute")
 
 // fill looks up the digest, the contents and the vulnerabilities of an image.
-func (a *Advisor) fill(ctx context.Context, img *model.Image, archs []string, support map[string][]model.Cycle, localVEX []vex.Document, asOf time.Time, ev *evidence) (problem string, err error) {
+func (a *Advisor) fill(ctx context.Context, img *model.Image, archs []string, support map[string][]model.Cycle, localVEX []vex.Document, localVEXMatched *atomic.Bool, asOf time.Time, ev *evidence) (problem string, err error) {
 	digest, info, err := a.Source.Digest(ctx, img.Repo, img.Tag)
 	if err != nil {
 		return "", err
@@ -476,25 +484,41 @@ func (a *Advisor) fill(ctx context.Context, img *model.Image, archs []string, su
 		systems, versions, libcs = append(systems, c.OS), append(versions, c.OSVersion), append(libcs, c.Libc)
 		img.HasShell = img.HasShell && c.HasShell
 		line := official.Line(c.OSVersion, support[distributions[c.OS]])
+		img.Platforms[n].OS = c.OS
 		img.Platforms[n].OSEOL = line.EOL
-		eols = append(eols, line.EOL)
+		if c.OS != "scratch" {
+			eols = append(eols, line.EOL)
+		}
 		img.OSEnded = img.OSEnded || line.Over(asOf.Format("2006-01-02"))
 		if len(c.VEX) > 0 || len(localVEX) > 0 {
-			docs := append(slices.Clone(c.VEX), localVEX...)
-			if len(c.VEX) > 0 {
-				ev.add("OpenVEX", info)
-			}
-			img.Platforms[n].NotAffected = vex.NotAffected(docs, vex.Target{
+			target := vex.Target{
 				Repo:           img.Repo,
 				Tag:            img.Tag,
 				Arch:           p.Arch,
 				IndexDigest:    digest,
 				PlatformDigest: c.Platform.Digest,
-			})
+			}
+			docs := append(slices.Clone(c.VEX), localVEX...)
+			if len(c.VEX) > 0 {
+				// OCI VEX comes from the immutable content-addressed attestation
+				// under the digest, so registry staleness belongs to the registry
+				// source alone and must not emit a false "OpenVEX could not be
+				// reached" warning.
+				ev.add("OpenVEX", cache.Info{At: info.At})
+			}
+			combined := vex.NotAffected(docs, target)
+			img.Platforms[n].NotAffected = combined
+			if len(localVEX) > 0 && localVEXMatched != nil {
+				if vex.MatchesAny(localVEX, target) || (len(c.VEX) > 0 && !slices.Equal(combined, vex.NotAffected(c.VEX, target))) {
+					localVEXMatched.Store(true)
+				}
+			}
 		}
 	}
 	img.OS, img.OSVersion, img.Libc = each(systems), each(versions), each(libcs)
-	img.OSEOL = slices.Min(eols) // an unknown date is empty, and stays
+	if len(eols) > 0 {
+		img.OSEOL = slices.Min(eols) // an unknown date is empty, and stays
+	}
 	return "", nil
 }
 
@@ -556,12 +580,10 @@ func (a *Advisor) attachEPSS(ctx context.Context, s model.Snapshot, r model.Requ
 	if !r.Offline && info.Stale && !info.At.IsZero() {
 		note = fmt.Sprintf("FIRST EPSS could not be reached, so saved shadow EPSS data from %s was used.", info.At.UTC().Format("2006-01-02 15:04 UTC"))
 	}
-	// Record FIRST EPSS as a used source without putting optional shadow data
-	// into the mandatory staleness refusal set.
+	// Record FIRST EPSS as a used source and include its age in OldestData
+	// without putting optional shadow data into the mandatory staleness refusal set.
 	if !info.At.IsZero() {
-		ev.mu.Lock()
-		ev.used["FIRST EPSS"] = true
-		ev.mu.Unlock()
+		ev.add("FIRST EPSS", cache.Info{At: info.At})
 	}
 	summarize := func(sc *model.Scored) {
 		sc.Vulns.EPSS = summarizeEPSS(byImage[sc.Image], scores)

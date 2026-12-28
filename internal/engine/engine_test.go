@@ -114,7 +114,7 @@ func TestSameInputSameOutput(t *testing.T) {
 
 // small builds a clean image so each filter can be tested alone.
 func small(tag string, f func(*model.Image)) model.Image {
-	i := model.Image{Family: "python", Repo: "python", Tag: tag, Version: "3.13", Digest: "sha256:" + tag, OS: "debian",
+	i := model.Image{Family: "python", Repo: "python", Tag: tag, Version: "3.13", Digest: "sha256:" + tag, OS: "debian", OSEOL: "2030-06-30",
 		Libc: "glibc", HasShell: true, Publisher: "official",
 		Platforms: []model.Platform{{Arch: "amd64", Digest: "sha256:amd64", SizeMB: 40, Created: "2026-12-20"}}}
 	if f != nil {
@@ -925,17 +925,31 @@ func TestPackageCountScore(t *testing.T) {
 func TestOSSupportScore(t *testing.T) {
 	// Fresh OS (>= 12 months left) keeps full support marks.
 	fresh := small("fresh", func(i *model.Image) { i.OSEOL = "2028-06-30" })
-	// OS nearing EOL (~3 months left) lowers Support even when runtime EOL is far off.
-	aging := small("aging", func(i *model.Image) { i.OSEOL = "2027-03-25" })
-	// Unknown OS EOL (e.g. scratch) leaves runtime support intact.
+	// OS nearing EOL (~6 months left) lowers Support even when runtime EOL is far off.
+	sixMonths := small("six-months", func(i *model.Image) { i.OSEOL = "2027-06-24" })
+	// Unknown Linux OS EOL must score 0 with a warning and lose to a known 6-month OS.
 	unknown := small("unknown", func(i *model.Image) { i.OSEOL = "" })
+	// Scratch has no Linux distribution underneath, so runtime support stands alone.
+	scratch := small("scratch", func(i *model.Image) { i.OS, i.OSVersion, i.OSEOL, i.Libc = "scratch", "", "", "none" })
 
-	res := run(t, snap(fresh, aging), model.Request{})
-	if res.Pick.Image != "python:fresh" || res.Pick.Breakdown.Support != 10 || res.RunnersUp[0].Breakdown.Support >= 3 {
+	res := run(t, snap(fresh, sixMonths), model.Request{})
+	if res.Pick.Image != "python:fresh" || res.Pick.Breakdown.Support != 10 || res.RunnersUp[0].Breakdown.Support >= 6 {
 		t.Fatalf("pick %+v runner %+v", res.Pick, res.RunnersUp[0])
 	}
-	if got := run(t, snap(unknown), model.Request{}).Pick.Breakdown.Support; got != 10 {
-		t.Errorf("unknown OSEOL support = %v, want 10", got)
+	// Six months left must beat an image with an unknown Linux support date.
+	res = run(t, snap(sixMonths, unknown), model.Request{})
+	if res.Pick.Image != "python:six-months" || res.RunnersUp[0].Breakdown.Support != 0 {
+		t.Fatalf("six-months vs unknown: pick %+v runner %+v", res.Pick, res.RunnersUp[0])
+	}
+	// Alone, an image with an unknown Linux support date gets 0 for support and warns.
+	unkRes := run(t, snap(unknown), model.Request{})
+	if unkRes.Pick.Breakdown.Support != 0 || !strings.Contains(strings.Join(unkRes.Warnings, "\n"), "No support end date is published for the Linux distribution") {
+		t.Fatalf("unknown OSEOL: pick=%+v warnings=%v", unkRes.Pick, unkRes.Warnings)
+	}
+	// Scratch keeps full runtime support marks and emits no unknown-Linux warning.
+	scrRes := run(t, snap(scratch), model.Request{})
+	if scrRes.Pick.Breakdown.Support != 10 || strings.Contains(strings.Join(scrRes.Warnings, "\n"), "Linux distribution") {
+		t.Fatalf("scratch OSEOL: pick=%+v warnings=%v", scrRes.Pick, scrRes.Warnings)
 	}
 }
 

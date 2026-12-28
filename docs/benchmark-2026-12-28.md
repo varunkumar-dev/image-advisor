@@ -12,11 +12,11 @@ go run ./internal/benchmark
 
 ### Aggregate metrics (24 images, 11 families, default `security` priority)
 
-- **Permanent-ID recall (excluding Debian `TEMP-*`):** **97.2%** (`2,676 / 2,753`) — **Debian/Ubuntu:** **99.5%** (`2,576 / 2,588`); **Alpine:** **60.6%** (`100 / 165`, where 57 of the 65 Grype-only Alpine entries are `cpe-match`)
+- **Permanent-ID recall (excluding Debian `TEMP-*`):** **97.2%** (`2,676 / 2,753`) — **Debian/Ubuntu:** **99.5%** (`2,576 / 2,588`); **Alpine:** **60.6%** (`100 / 165`, where all 65 Grype-only Alpine entries are `cpe-match`: 57 unfixed and 8 fixable)
 - **Severity agreement on shared CVEs:** **98.0%** (`2,622 / 2,676`) — **Debian/Ubuntu:** **99.0%** (`2,550 / 2,576`) after normalizing Debian's `high` urgency ceiling against CVSS `>= 9.0`; **Alpine:** **72.0%** (`72 / 100`)
 - **Family pick parity (`OSV fixable` vs. `Grype fixable`, `security` priority):** **11 / 11 (100%)** identical picks *(note: agreement with another scanner validates OSV parity, not real-world applicability or the `balanced`/`size` presets)*
 - **Unfixed CVE asymmetry:**
-  - Alpine: **OSV = 1** vs. **Grype = 58** (57 of Grype's Alpine findings are `cpe-match`)
+  - Alpine: **OSV = 1** vs. **Grype = 58** (57 of Grype's 58 unfixed Alpine findings are `cpe-match`; 65 Alpine findings total are `cpe-match`)
   - Debian/Ubuntu: **OSV = 2,560** vs. **Grype = 2,531**
 - **Grype noise breakdown across 2,753 findings:** **1,434** `wont-fix` (52.1%), **808** `Negligible` (29.3%), **84** `cpe-match`
 - **Fixable discrepancy root cause (`postgres:19` & `postgres:19-alpine`):**

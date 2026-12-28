@@ -84,6 +84,7 @@ type Platform struct {
 	Digest       string    `json:"digest"`
 	SizeMB       float64   `json:"size_mb"` // compressed download, to the byte
 	Created      string    `json:"created"` // YYYY-MM-DD
+	OS           string    `json:"os,omitempty"`
 	OSEOL        string    `json:"os_eol,omitempty"`
 	PackageCount int       `json:"package_count,omitempty"`
 	Packages     []Package `json:"packages"`
