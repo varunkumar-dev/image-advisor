@@ -324,7 +324,7 @@ func TestEveryProcessorTypeHasToFit(t *testing.T) {
 			t.Fatal(err)
 		}
 		problem, err := a.fill(ctx, &img, []string{"amd64", "arm64"}, support, now, &evidence{stale: map[string]time.Time{}, used: map[string]bool{}})
-		if err != nil || problem != "" || img.HasShell || !img.OSEnded || img.OS != "alpine and debian" || img.Libc != "glibc and musl" || len(img.Platforms[0].Packages) == 0 {
+		if err != nil || problem != "" || img.HasShell || !img.OSEnded || img.OS != "alpine and debian" || img.Libc != "glibc and musl" || img.Platforms[0].PackageCount == 0 || len(img.Platforms[0].Packages) == 0 {
 			t.Errorf("%s: %v %q %+v", odd, err, problem, img)
 		}
 	}

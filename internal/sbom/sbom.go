@@ -21,6 +21,7 @@ import (
 type Contents struct {
 	OS, OSVersion, Libc string
 	HasShell            bool
+	PackageCount        int
 	Packages            []model.Package
 	Problem             string
 }
@@ -92,7 +93,20 @@ func Parse(b []byte) (Contents, error) {
 	if out.OS == "alpine" {
 		out.Libc = "musl"
 	}
+	// Docker Scout emits synthetic source-package entries (without an arch
+	// qualifier) alongside the installed binary packages (which carry arch=).
+	// Track upstream names referenced by arch-qualified binaries so synthetic
+	// source entries are not counted as installed packages.
+	syntheticSources := map[string]bool{}
+	for _, u := range system {
+		if u.Qualifiers.Map()["arch"] != "" {
+			if src := upstreamName(u); src != "" {
+				syntheticSources[src] = true
+			}
+		}
+	}
 	pkgs := map[model.Package]bool{}
+	installed := map[model.Package]bool{}
 	covered := false // whether the distribution's own packages will be checked
 	for _, u := range system {
 		out.HasShell = out.HasShell || slices.Contains([]string{"bash", "dash", "busybox"}, u.Name)
@@ -103,8 +117,13 @@ func Parse(b []byte) (Contents, error) {
 			out.Problem = "its contents list gives no version for some of its Linux packages"
 			continue
 		}
-		for _, p := range systemPackages(eco, u) {
-			pkgs[p], covered = true, true
+		if sys := systemPackages(eco, u); len(sys) > 0 {
+			for _, p := range sys {
+				pkgs[p], covered = true, true
+			}
+			if u.Qualifiers.Map()["arch"] != "" || !syntheticSources[u.Name] {
+				installed[installedSystemPackage(eco, u)] = true
+			}
 		}
 	}
 	if eco != "" && !covered && out.Problem == "" {
@@ -117,8 +136,10 @@ func Parse(b []byte) (Contents, error) {
 		}
 		if p := languagePackage(u); p.Version != "" {
 			pkgs[p] = true
+			installed[p] = true
 		}
 	}
+	out.PackageCount = len(installed)
 	for p := range pkgs {
 		out.Packages = append(out.Packages, p)
 	}
@@ -210,6 +231,27 @@ func kernel(name string) bool {
 // source package, but its version, such as 9.5-1ubuntu2+0.0.0~ubuntu25, is not,
 // so it would look like an old GNU version. Lists by Syft name its real source.
 var ubuntuWrapper = regexp.MustCompile(`^coreutils@.*\+0\.0\.0~ubuntu`)
+
+// upstreamName returns the source package name from a PURL's upstream qualifier.
+func upstreamName(u packageurl.PackageURL) string {
+	src, _, _ := strings.Cut(u.Qualifiers.Map()["upstream"], "@")
+	if u.Type == "rpm" {
+		if parts := strings.Split(strings.TrimSuffix(src, ".src.rpm"), "-"); len(parts) > 2 {
+			return strings.Join(parts[:len(parts)-2], "-")
+		}
+	}
+	return src
+}
+
+// installedSystemPackage identifies one installed Linux package by its binary
+// name and version, rather than the source/Pro lookup entries used for OSV.
+func installedSystemPackage(eco string, u packageurl.PackageURL) model.Package {
+	version := u.Version
+	if e := u.Qualifiers.Map()["epoch"]; e != "" && e != "0" && !strings.HasPrefix(version, e+":") {
+		version = e + ":" + version
+	}
+	return model.Package{Ecosystem: eco, Name: u.Name, Version: version}
+}
 
 // systemPackages names a package the way OSV does: by its source package, and
 // for RPM distributions by its own name as well.

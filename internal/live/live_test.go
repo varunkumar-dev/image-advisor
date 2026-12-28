@@ -99,7 +99,7 @@ func TestContents(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, err := c.Contents(ctx, "python", d, "arm64")
-	if err != nil || p.OS != "debian" || p.OSVersion != "13" || !p.HasShell || len(p.Packages) != 2 || p.Problem != "" {
+	if err != nil || p.OS != "debian" || p.OSVersion != "13" || !p.HasShell || p.PackageCount != 2 || len(p.Packages) != 2 || p.Problem != "" {
 		t.Fatalf("%v %+v", err, p)
 	}
 	if p.Platform.Arch != "arm64" || p.Platform.SizeMB < 0.2 || p.Platform.SizeMB == math.Trunc(p.Platform.SizeMB*10)/10 || p.Platform.Created != "2026-12-20" || p.Platform.Digest == d {

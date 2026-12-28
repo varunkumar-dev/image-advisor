@@ -526,7 +526,7 @@ func score(i model.Image, s model.Snapshot, archs []string, w weights, asOf time
 		out.SizeMB = max(out.SizeMB, p.SizeMB)
 		b := shared
 		b.Security = w.security / (1 + penalty(p.Vulns, s.KEV)/penaltyScale)
-		b.Packages = w.packages * clamp(1-math.Log10(max(float64(packageCount(p.Packages)), packageBaseCount)/packageBaseCount))
+		b.Packages = w.packages * clamp(1-math.Log10(max(float64(packageCount(p)), packageBaseCount)/packageBaseCount))
 		if t, err := time.Parse(dateLayout, p.Created); err == nil {
 			b.Rebuild = w.rebuild * clamp((90-days(t, asOf))/(90-14))
 		}
@@ -570,17 +570,13 @@ func penalty(vulns []model.Vuln, kev []string) float64 {
 	return sum + exploitedPenalty*float64(len(exploited))
 }
 
-// packageCount returns the number of installed packages, excluding Ubuntu Pro
-// duplicates that are only queried to check paid-support advisories.
-func packageCount(pkgs []model.Package) int {
-	n := 0
-	for _, p := range pkgs {
-		if strings.HasPrefix(p.Ecosystem, "Ubuntu:Pro:") {
-			continue
-		}
-		n++
+// packageCount returns the number of installed packages on a platform, falling
+// back to len(p.Packages) for synthetic snapshots that omit PackageCount.
+func packageCount(p model.Platform) int {
+	if p.PackageCount > 0 {
+		return p.PackageCount
 	}
-	return n
+	return len(p.Packages)
 }
 
 // countVulns counts each vulnerability once. The same one can be worse, or lack

@@ -870,8 +870,8 @@ func makePkgs(eco string, n int) []model.Package {
 }
 
 func TestPackageCountScore(t *testing.T) {
-	lean := small("lean", func(i *model.Image) { i.Platforms[0].Packages = makePkgs("Debian:13", 75) })
-	bloated := small("bloated", func(i *model.Image) { i.Platforms[0].Packages = makePkgs("Debian:13", 750) })
+	lean := small("lean", func(i *model.Image) { i.Platforms[0].PackageCount = 75 })
+	bloated := small("bloated", func(i *model.Image) { i.Platforms[0].PackageCount = 750 })
 	res := run(t, snap(lean, bloated), model.Request{})
 	if res.Pick.Image != "python:lean" || res.Pick.Breakdown.Packages != 5 || res.RunnersUp[0].Breakdown.Packages != 0 {
 		t.Fatalf("pick %+v runner %+v", res.Pick, res.RunnersUp[0])
@@ -879,34 +879,43 @@ func TestPackageCountScore(t *testing.T) {
 	if !strings.Contains(res.Why, "it has fewer installed packages") {
 		t.Errorf("why = %q", res.Why)
 	}
-	// Ubuntu Pro duplicate entries are not double-counted.
-	ubuntu := small("ubuntu", func(i *model.Image) {
-		i.OS = "ubuntu"
-		i.Platforms[0].Packages = append(makePkgs("Ubuntu:24.04:LTS", 75), makePkgs("Ubuntu:Pro:24.04:LTS", 75)...)
+	// PackageCount (installed packages) takes precedence over OSV lookup count:
+	// Rocky RPMs and Ubuntu LTS Pro entries expand len(Packages), while Debian
+	// binary packages sharing a source collapse len(Packages).
+	rocky := small("rocky", func(i *model.Image) {
+		i.OS = "rocky"
+		i.Platforms[0].PackageCount = 75
+		i.Platforms[0].Packages = makePkgs("Rocky Linux:9", 150)
 	})
-	if got := run(t, snap(ubuntu), model.Request{}).Pick.Breakdown.Packages; got != 5 {
-		t.Errorf("ubuntu pro double-counted: packages score = %v", got)
+	debian := small("debian", func(i *model.Image) {
+		i.Platforms[0].PackageCount = 150
+		i.Platforms[0].Packages = makePkgs("Debian:13", 75)
+	})
+	res = run(t, snap(rocky, debian), model.Request{})
+	if res.Pick.Image != "python:rocky" || res.Pick.Breakdown.Packages != 5 || res.RunnersUp[0].Breakdown.Packages >= 5 {
+		t.Fatalf("installed vs OSV count: pick %+v runner %+v", res.Pick, res.RunnersUp[0])
+	}
+	// Synthetic snapshots omitting PackageCount fall back to len(Packages).
+	fallback := small("fallback", func(i *model.Image) { i.Platforms[0].Packages = makePkgs("Debian:13", 750) })
+	if got := run(t, snap(fallback), model.Request{}).Pick.Breakdown.Packages; got != 0 {
+		t.Errorf("fallback packages score = %v, want 0", got)
 	}
 	// Lean Alpine servers (e.g. nginx:alpine-slim) beat larger Debian builds
 	// cleanly, while Python/Node slim stays on glibc via the 3-point tie margin.
 	srvAlpine := small("srv-alpine", func(i *model.Image) {
-		i.OS, i.Libc, i.Platforms[0].SizeMB = "alpine", "musl", 8
-		i.Platforms[0].Packages = makePkgs("Alpine:v3.25", 25)
+		i.OS, i.Libc, i.Platforms[0].SizeMB, i.Platforms[0].PackageCount = "alpine", "musl", 8, 25
 	})
 	srvDebian := small("srv-debian", func(i *model.Image) {
-		i.Platforms[0].SizeMB = 70
-		i.Platforms[0].Packages = makePkgs("Debian:13", 120)
+		i.Platforms[0].SizeMB, i.Platforms[0].PackageCount = 70, 140
 	})
 	if pick := run(t, snap(srvAlpine, srvDebian), model.Request{}).Pick; pick.Image != "python:srv-alpine" {
 		t.Errorf("lean server: picked %s (score %.1f)", pick.Image, pick.Score)
 	}
 	pyAlpine := small("py-alpine", func(i *model.Image) {
-		i.OS, i.Libc, i.Platforms[0].SizeMB = "alpine", "musl", 17
-		i.Platforms[0].Packages = makePkgs("Alpine:v3.25", 40)
+		i.OS, i.Libc, i.Platforms[0].SizeMB, i.Platforms[0].PackageCount = "alpine", "musl", 17, 41
 	})
 	pySlim := small("py-slim", func(i *model.Image) {
-		i.Platforms[0].SizeMB = 43
-		i.Platforms[0].Packages = makePkgs("Debian:13", 100)
+		i.Platforms[0].SizeMB, i.Platforms[0].PackageCount = 43, 96
 	})
 	if pick := run(t, snap(pyAlpine, pySlim), model.Request{}).Pick; pick.Image != "python:py-slim" {
 		t.Errorf("python slim vs alpine: picked %s (score %.1f)", pick.Image, pick.Score)

@@ -80,12 +80,13 @@ func (i Image) Pinned() string { return i.Ref() + "@" + i.Digest }
 // Platform is an image for one processor type. Its digest is empty until its
 // contents have been looked up.
 type Platform struct {
-	Arch     string    `json:"arch"`
-	Digest   string    `json:"digest"`
-	SizeMB   float64   `json:"size_mb"` // compressed download, to the byte
-	Created  string    `json:"created"` // YYYY-MM-DD
-	Packages []Package `json:"packages"`
-	Vulns    []Vuln    `json:"vulns"`
+	Arch         string    `json:"arch"`
+	Digest       string    `json:"digest"`
+	SizeMB       float64   `json:"size_mb"` // compressed download, to the byte
+	Created      string    `json:"created"` // YYYY-MM-DD
+	PackageCount int       `json:"package_count,omitempty"`
+	Packages     []Package `json:"packages"`
+	Vulns        []Vuln    `json:"vulns"`
 }
 
 // Package is an installed package, named as OSV names it.
