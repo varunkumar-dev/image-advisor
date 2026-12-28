@@ -98,7 +98,7 @@ func TestTextAnswerWithTwoRecommendations(t *testing.T) {
 	if !regexp.MustCompile(`^` + fmt.Sprintf(image, "slim") + `\n` + fmt.Sprintf(image, "alpine") + `\nHow to choose: Use python:3\.13-alpine if .+\.\n\nChecked for amd64\. .+\.\n\nIMAGE .+ FIXABLE  NO FIX `).MatchString(out) {
 		t.Errorf("unexpected layout:\n%s", out)
 	}
-	if !strings.Contains(out, "\nNext: Build the application and run its tests on that image. If the build or tests fail on python:3.13-alpine because of the image, use python:3.13-slim instead.\n") {
+	if !strings.Contains(out, "\nNext: Build the application and run its tests on that image. If the build or tests fail on python:3.13-alpine because of the image, use python:3.13-slim instead. Tell the user which image you chose and why, ") {
 		t.Errorf("no next steps:\n%s", out)
 	}
 }
@@ -144,7 +144,7 @@ func TestRealProgram(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if !strings.Contains(s.InitializeResult().Instructions, "recommend_image") {
+	if got := s.InitializeResult().Instructions; !strings.Contains(got, "recommend_image") || !strings.Contains(got, "vulnerability numbers of both") {
 		t.Error("the server gives no instructions")
 	}
 	tools, err := s.ListTools(ctx, nil)

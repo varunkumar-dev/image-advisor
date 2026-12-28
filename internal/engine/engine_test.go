@@ -300,9 +300,36 @@ func TestNextStepsForTwoRecommendations(t *testing.T) {
 		s := snap(c.images...)
 		s.KEV = []string{"CVE-1"}
 		steps := run(t, s, model.Request{MaxCandidates: c.max}).NextSteps
-		if len(steps) < 3 || !strings.Contains(steps[0], "how_to_choose") || !slices.Equal(steps[2:], c.want) {
+		last := len(steps) - 1
+		if last < 3 || !strings.Contains(steps[0], "how_to_choose") || !slices.Equal(steps[2:last], c.want) || !strings.HasPrefix(steps[last], "Tell the user which image you chose and why") {
 			t.Errorf("%s: %q", c.name, steps)
 		}
+	}
+}
+
+// The user hears about both images, not only the one that was chosen.
+func TestBothRecommendationsAreReported(t *testing.T) {
+	slim := small("slim", func(i *model.Image) {
+		i.Platforms[0].Vulns = []model.Vuln{{ID: "CVE-1", Severity: "HIGH"}, {ID: "CVE-2", Severity: "LOW"}, {ID: "CVE-3", Severity: "LOW", Fixable: true}}
+	})
+	musl := func(system string) model.Image {
+		return small("other", func(i *model.Image) {
+			i.OS, i.Libc, i.Platforms[0].Vulns = system, "musl", []model.Vuln{{ID: "CVE-3", Severity: "LOW", Fixable: true}}
+		})
+	}
+	const both = "Tell the user which image you chose and why, and give the numbers for both: python:slim has 3 known vulnerabilities (1 with a fix, 2 without), and python:other has 1 known vulnerability (1 with a fix, 0 without)."
+	for system, want := range map[string]string{
+		"alpine": both + " Add that Alpine mostly does not list the ones without a fix, so its number can be too low.",
+		"void":   both,
+	} {
+		steps := run(t, snap(slim, musl(system)), model.Request{}).NextSteps
+		if got := steps[len(steps)-1]; got != want {
+			t.Errorf("%s: %q", system, got)
+		}
+	}
+	// With one recommendation there is nothing to compare.
+	if steps := strings.Join(run(t, snap(slim), model.Request{}).NextSteps, " "); strings.Contains(steps, "Tell the user") {
+		t.Error(steps)
 	}
 }
 

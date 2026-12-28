@@ -723,6 +723,13 @@ func rank(in []model.Scored) []model.Scored {
 	return out
 }
 
+func known(n int) string {
+	if n == 1 {
+		return "1 known vulnerability"
+	}
+	return fmt.Sprintf("%d known vulnerabilities", n)
+}
+
 // summary puts an image's vulnerabilities in words, because an empty list of
 // known-exploited ones is easily misread as no vulnerabilities at all.
 func summary(pick model.Scored, archs []string, kevRead bool) string {
@@ -731,11 +738,7 @@ func summary(pick model.Scored, archs []string, kevRead bool) string {
 	if v.Total == 0 {
 		return "No known vulnerabilities were found in the software listed for " + checked + "."
 	}
-	noun := "vulnerabilities"
-	if v.Total == 1 {
-		noun = "vulnerability"
-	}
-	out := fmt.Sprintf("%s has %d known %s. ", checked, v.Total, noun)
+	out := checked + " has " + known(v.Total) + ". "
 	if v.Fixable == 0 {
 		out += "No update fixes any of them yet."
 	} else {
@@ -1023,10 +1026,25 @@ func nextSteps(best []model.Scored, groups [][]model.Scored, shown []model.Score
 		"Build the application and run its tests on that image.",
 	}
 	if attacked(best[0]) { // then so is the other one
-		return append(out, "If the build or tests fail because of the image, ask the user what to do. "+noneSafe("image compared that fits"))
+		out = append(out, "If the build or tests fail because of the image, ask the user what to do. "+noneSafe("image compared that fits"))
+	} else {
+		out = append(out, fmt.Sprintf("If the build or tests fail on %s because of the image, use %s instead.", best[1].Image, best[0].Image))
+		out = append(out, fallback("If they fail on "+best[0].Image+" because of the image, ", groups[0], shown, "glibc image compared")...)
 	}
-	out = append(out, fmt.Sprintf("If the build or tests fail on %s because of the image, use %s instead.", best[1].Image, best[0].Image))
-	return append(out, fallback("If they fail on "+best[0].Image+" because of the image, ", groups[0], shown, "glibc image compared")...)
+	return append(out, report(best[0], best[1]))
+}
+
+// report has the caller show both sides of the choice. Otherwise the user only
+// hears about the image that was chosen, and cannot see what the other one offers.
+func report(glibc, musl model.Scored) string {
+	counts := func(i model.Scored) string {
+		return fmt.Sprintf("%s has %s (%d with a fix, %d without)", i.Image, known(i.Vulns.Total), i.Vulns.Fixable, i.Vulns.Unfixed)
+	}
+	out := fmt.Sprintf("Tell the user which image you chose and why, and give the numbers for both: %s, and %s.", counts(glibc), counts(musl))
+	if strings.HasPrefix(musl.OS, "alpine") {
+		out += " Add that Alpine mostly does not list the ones without a fix, so its number can be too low."
+	}
+	return out
 }
 
 func noneSafe(others string) string {
