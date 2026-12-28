@@ -35,17 +35,29 @@ func reason(r model.Result, image string) string {
 	return ""
 }
 
+func recommended(r model.Result) []string {
+	var out []string
+	for _, i := range r.Recommendations {
+		out = append(out, i.Image)
+	}
+	return out
+}
+
 func TestRecommendLive(t *testing.T) {
 	w := livetest.New(t)
 	res, err := advise(w.Client(t.TempDir())).Recommend(ctx, model.Request{Family: "python"})
-	if err != nil || res.Pick == nil {
+	if err != nil || len(res.Recommendations) == 0 {
 		t.Fatalf("%v %+v", err, res)
 	}
-	if res.Pick.Image != "python:3.13-alpine" || !strings.HasPrefix(res.Pick.Pinned, "python:3.13-alpine@sha256:") || res.Pick.Vulns.Total != 0 {
-		t.Fatalf("pick %+v", res.Pick)
+	if got := recommended(res); !slices.Equal(got, []string{"python:3.13-slim", "python:3.13-alpine"}) || res.HowToChoose == "" || len(res.RunnersUp) != 0 {
+		t.Fatalf("recommended %v, runners-up %+v", got, res.RunnersUp)
 	}
-	if len(res.RunnersUp) != 1 || res.RunnersUp[0].Image != "python:3.13-slim" || res.RunnersUp[0].Vulns.FixableCritHigh != 1 || res.RunnersUp[0].Vulns.Fixable != 1 {
-		t.Fatalf("runners-up %+v", res.RunnersUp)
+	slim, alpine := res.Recommendations[0], res.Recommendations[1]
+	if !strings.HasPrefix(slim.Pinned, "python:3.13-slim@sha256:") || slim.Vulns.FixableCritHigh != 1 || slim.Vulns.Fixable != 1 {
+		t.Fatalf("slim %+v", slim)
+	}
+	if !strings.HasPrefix(alpine.Pinned, "python:3.13-alpine@sha256:") || alpine.Vulns.Total != 0 {
+		t.Fatalf("alpine %+v", alpine)
 	}
 	// Debian testing has no vulnerability data. It must not look clean.
 	if got := reason(res, "python:3.13"); !strings.HasPrefix(got, "cannot-check: ") || !strings.Contains(got, "debian forky") {
@@ -60,7 +72,7 @@ func TestOneUnreadableImageIsListed(t *testing.T) {
 	c := livetest.New(t).Client(t.TempDir())
 	c.Generate = func(context.Context, string) ([]byte, error) { return nil, errors.New("broken layer") }
 	res, err := advise(c).Recommend(ctx, model.Request{Family: "python"})
-	if err != nil || res.Pick.Image != "python:3.13-slim" || !strings.Contains(reason(res, "python:3.13-alpine"), "broken layer") ||
+	if err != nil || !slices.Equal(recommended(res), []string{"python:3.13-slim"}) || !strings.Contains(reason(res, "python:3.13-alpine"), "broken layer") ||
 		!strings.Contains(strings.Join(res.Warnings, "\n"), "1 of 3 images could not be looked up") {
 		t.Fatalf("%v %+v", err, res)
 	}
@@ -73,12 +85,12 @@ func TestSlowImageIsReadyNextTime(t *testing.T) {
 	a := advise(c)
 	a.Timeout = 2 * time.Second
 	res, err := a.Recommend(ctx, model.Request{Family: "python"})
-	if err != nil || res.Pick == nil || res.Pick.Image != "python:3.13-slim" || !strings.Contains(reason(res, "python:3.13-alpine"), "ask again") {
+	if err != nil || !slices.Equal(recommended(res), []string{"python:3.13-slim"}) || !strings.Contains(reason(res, "python:3.13-alpine"), "ask again") {
 		t.Fatalf("%v %+v", err, res)
 	}
 	close(release)
 	a.Timeout = 20 * time.Second
-	if res, err = a.Recommend(ctx, model.Request{Family: "python"}); err != nil || res.Pick.Image != "python:3.13-alpine" {
+	if res, err = a.Recommend(ctx, model.Request{Family: "python"}); err != nil || !slices.Equal(recommended(res), []string{"python:3.13-slim", "python:3.13-alpine"}) {
 		t.Fatalf("%v %+v", err, res)
 	}
 }
@@ -97,7 +109,7 @@ func TestSourceFailures(t *testing.T) {
 		switch {
 		case err != nil:
 			got = "error"
-		case res.Pick == nil:
+		case len(res.Recommendations) == 0:
 			got = "no pick"
 		}
 		if got != want {
@@ -118,7 +130,7 @@ func TestSavedDataIsUsedOffline(t *testing.T) {
 	}
 	n := w.Calls("registry") + w.Calls("osv") + w.Calls("library")
 	res, err := a.Recommend(ctx, model.Request{Family: "python", Offline: true})
-	if err != nil || res.Pick.Pinned != first.Pick.Pinned || !strings.Contains(res.Warnings[0], "Offline") {
+	if err != nil || res.Recommendations[0].Pinned != first.Recommendations[0].Pinned || !strings.Contains(res.Warnings[0], "Offline") {
 		t.Fatalf("%v %+v", err, res)
 	}
 	if w.Calls("registry")+w.Calls("osv")+w.Calls("library") != n {
@@ -154,7 +166,7 @@ func TestOldDataIsNamedThenRefused(t *testing.T) {
 
 func TestDeprecatedFamilyNamesTheAlternative(t *testing.T) {
 	res, err := advise(livetest.New(t).Client(t.TempDir())).Recommend(ctx, model.Request{Family: "openjdk"})
-	if err != nil || res.Pick != nil || !strings.Contains(res.Message, "python") {
+	if err != nil || len(res.Recommendations) > 0 || !strings.Contains(res.Message, "python") {
 		t.Fatalf("%v %+v", err, res)
 	}
 }
@@ -222,7 +234,7 @@ func TestDefaultVersionStaysWhenItCannotBeChecked(t *testing.T) {
 	w := livetest.New(t)
 	w.Down("osv", true)
 	res, err := advise(two{w.Client(t.TempDir())}).Recommend(ctx, model.Request{Family: "python"})
-	if err != nil || res.Pick != nil || len(res.Rejected) != 3 || reason(res, "python:3.12") != "" || !strings.Contains(res.Message, "cannot be checked") {
+	if err != nil || len(res.Recommendations) > 0 || len(res.Rejected) != 3 || reason(res, "python:3.12") != "" || !strings.Contains(res.Message, "cannot be checked") {
 		t.Fatalf("%v %+v", err, res)
 	}
 }
@@ -250,7 +262,7 @@ func TestProcessorTypesAreReadTogether(t *testing.T) {
 		}
 		steps = append(steps, done)
 	}), model.Request{Family: "python", Arch: []string{"amd64", "arm64"}})
-	if err != nil || res.Pick == nil || res.Pick.Image != "python:3.13-slim" || res.Pick.Vulns.Total != 1 {
+	if err != nil || len(res.Recommendations) == 0 || res.Recommendations[0].Image != "python:3.13-slim" || res.Recommendations[0].Vulns.Total != 1 {
 		t.Fatalf("%v %+v", err, res)
 	}
 	if !slices.Equal(steps, []int{0, 1, 2}) {
@@ -268,7 +280,7 @@ func (p partly) Vulns(ctx context.Context, pkgs []model.Package) ([]model.Vuln, 
 
 func TestMissingDetailsNeverHelp(t *testing.T) {
 	res, err := advise(partly{livetest.New(t).Client(t.TempDir())}).Recommend(ctx, model.Request{Family: "python"})
-	if err != nil || res.Pick.Image != "python:3.13-alpine" || !strings.HasPrefix(reason(res, "python:3.13-slim"), "cannot-check: not every vulnerability detail") {
+	if err != nil || !slices.Equal(recommended(res), []string{"python:3.13-alpine"}) || !strings.HasPrefix(reason(res, "python:3.13-slim"), "cannot-check: not every vulnerability detail") {
 		t.Fatalf("%v %+v", err, res)
 	}
 }
@@ -335,10 +347,10 @@ func TestAnotherDistributionReleaseIsTried(t *testing.T) {
 	// 3.13 itself is on Debian testing, which nobody can check.
 	c := livetest.New(t).Client(t.TempDir())
 	res, err := advise(other{c}).Recommend(ctx, model.Request{Family: "python", Libc: "glibc"})
-	if err != nil || reason(res, "python:3.13") == "" || res.Pick == nil {
+	if err != nil || reason(res, "python:3.13") == "" || len(res.Recommendations) == 0 {
 		t.Fatalf("%v %+v", err, res)
 	}
-	if got := []string{res.Pick.Image, res.RunnersUp[0].Image}; !slices.Contains(got, "python:3.13-bookworm") || slices.Contains(got, "python:3.13-ubi9") {
+	if got := []string{res.Recommendations[0].Image, res.RunnersUp[0].Image}; !slices.Contains(got, "python:3.13-bookworm") || slices.Contains(got, "python:3.13-ubi9") {
 		t.Fatalf("compared %v", got)
 	}
 	// It is not needed when the usual build does.
@@ -391,7 +403,7 @@ func TestOtherBuildsAreTriedAfterAnyRejection(t *testing.T) {
 	c := livetest.New(t).Client(t.TempDir())
 	// Nothing fits this size, so every build that might has to be named.
 	res, err := advise(other{c}).Recommend(ctx, model.Request{Family: "python", MaxSizeMB: 0.01})
-	if err != nil || res.Pick != nil || !strings.HasPrefix(reason(res, "python:3.13-bookworm"), "size: ") {
+	if err != nil || len(res.Recommendations) > 0 || !strings.HasPrefix(reason(res, "python:3.13-bookworm"), "size: ") {
 		t.Fatalf("%v %+v", err, res)
 	}
 }
@@ -471,7 +483,7 @@ func TestOtherBuildsAreTriedWhenOneIsAttacked(t *testing.T) {
 		return func(t string) bool { return slices.Contains(tags, t) }
 	}
 	all := func(string) bool { return true }
-	const flagged, unread = "The pick contains a known-exploited vulnerability", "might fit without a vulnerability that is being used in attacks"
+	const flagged, unread = "It contains a known-exploited vulnerability with no fix yet", "might fit without a vulnerability that is being used in attacks"
 	for _, c := range []struct {
 		name, library, version string
 		attacked, slow         func(string) bool
@@ -492,12 +504,12 @@ func TestOtherBuildsAreTriedWhenOneIsAttacked(t *testing.T) {
 			a.Timeout = 2 * time.Second
 		}
 		res, err := a.Recommend(ctx, model.Request{Family: "python", Version: c.version})
-		if err != nil || res.Pick == nil {
+		if err != nil || len(res.Recommendations) == 0 {
 			t.Fatalf("%s: %v %+v", c.name, err, res)
 		}
 		warnings := strings.Join(res.Warnings, "\n")
-		if (c.pick != "" && res.Pick.Image != "python:"+c.pick) || strings.Contains(warnings, flagged) != (c.pick == "") {
-			t.Errorf("%s: picked %s, %s", c.name, res.Pick.Image, warnings)
+		if (c.pick != "" && res.Recommendations[0].Image != "python:"+c.pick) || strings.Contains(warnings, " is recommended only because nothing better fits. "+flagged) != (c.pick == "") {
+			t.Errorf("%s: picked %s, %s", c.name, res.Recommendations[0].Image, warnings)
 		}
 		if len(s.seen) != c.looked {
 			t.Errorf("%s: looked at %v", c.name, s.seen)
@@ -520,7 +532,7 @@ func TestUntriedBuildsAreAllNamed(t *testing.T) {
 		}
 		s := attacked{livetest.New(t).Client(t.TempDir()), library, func(string) bool { return false }, nil, &sync.Mutex{}, map[string]bool{}}
 		res, err := advise(s).Recommend(ctx, model.Request{Family: "python", Version: "3", MaxSizeMB: 1})
-		if err != nil || res.Pick != nil {
+		if err != nil || len(res.Recommendations) > 0 {
 			t.Fatalf("%v %+v", err, res)
 		}
 		named := map[string]bool{}
@@ -534,7 +546,7 @@ func TestUntriedBuildsAreAllNamed(t *testing.T) {
 		}
 		// With one that is good, the others do not matter.
 		res, err = advise(s).Recommend(ctx, model.Request{Family: "python", Version: "3"})
-		if err != nil || res.Pick == nil || strings.Contains(strings.Join(res.Warnings, " "), "distribution release") {
+		if err != nil || len(res.Recommendations) == 0 || strings.Contains(strings.Join(res.Warnings, " "), "distribution release") {
 			t.Errorf("%d lines: %v %v", lines, err, res.Warnings)
 		}
 	}
@@ -568,7 +580,7 @@ func TestUpdateCheckNeverHoldsUpAnAnswer(t *testing.T) {
 	a.UpdateNotice = func(ctx context.Context) string { <-ctx.Done(); return "" }
 	start := time.Now()
 	res, err = a.Recommend(context.Background(), model.Request{Family: "python"})
-	if err != nil || res.Pick == nil || res.UpdateNotice != "" {
+	if err != nil || len(res.Recommendations) == 0 || res.UpdateNotice != "" {
 		t.Fatalf("%v, %+v", err, res)
 	}
 	if took := time.Since(start); took > 20*time.Second {
@@ -596,11 +608,11 @@ func (w withEPSS) EPSS(context.Context, []string) (map[string]epss.Score, cache.
 func TestEPSSShadowModeDoesNotChangeRanking(t *testing.T) {
 	c := livetest.New(t).Client(t.TempDir())
 	base, err := advise(c).Recommend(ctx, model.Request{Family: "python"})
-	if err != nil || base.Pick == nil {
+	if err != nil || len(base.Recommendations) == 0 {
 		t.Fatalf("%v %+v", err, base)
 	}
-	if base.Pick.Vulns.EPSS != nil {
-		t.Fatalf("EPSS present without ShadowEPSS: %+v", base.Pick.Vulns.EPSS)
+	if base.Recommendations[0].Vulns.EPSS != nil {
+		t.Fatalf("EPSS present without ShadowEPSS: %+v", base.Recommendations[0].Vulns.EPSS)
 	}
 
 	s := withEPSS{
@@ -610,13 +622,13 @@ func TestEPSSShadowModeDoesNotChangeRanking(t *testing.T) {
 		},
 	}
 	shadow, err := advise(s).Recommend(ctx, model.Request{Family: "python", ShadowEPSS: true})
-	if err != nil || shadow.Pick == nil {
+	if err != nil || len(shadow.Recommendations) == 0 {
 		t.Fatalf("%v %+v", err, shadow)
 	}
-	if shadow.Pick.Image != base.Pick.Image || shadow.Pick.Score != base.Pick.Score || shadow.RunnersUp[0].Score != base.RunnersUp[0].Score {
-		t.Fatalf("shadow EPSS altered ranking/score: base=%+v shadow=%+v", base.Pick, shadow.Pick)
+	if shadow.Recommendations[0].Image != base.Recommendations[0].Image || shadow.Recommendations[0].Score != base.Recommendations[0].Score || shadow.Recommendations[1].Score != base.Recommendations[1].Score {
+		t.Fatalf("shadow EPSS altered ranking/score: base=%+v shadow=%+v", base.Recommendations[0], shadow.Recommendations[0])
 	}
-	e := shadow.RunnersUp[0].Vulns.EPSS
+	e := shadow.Recommendations[0].Vulns.EPSS
 	if e == nil || e.Scored != 1 || e.MaxScore != 0.42 || e.MaxFixable != 0.42 || e.HighRisk != 1 || e.HighRiskFixable != 1 || e.Date != "2026-12-27" {
 		t.Fatalf("unexpected EPSS summary: %+v", e)
 	}
@@ -626,7 +638,7 @@ func TestEPSSShadowModeDoesNotChangeRanking(t *testing.T) {
 
 	// EPSS failures must never fail a recommendation.
 	down, err := advise(withEPSS{Client: c, err: errors.New("timeout")}).Recommend(ctx, model.Request{Family: "python", ShadowEPSS: true})
-	if err != nil || down.Pick == nil || down.Pick.Image != base.Pick.Image || !strings.Contains(strings.Join(down.Warnings, "\n"), "FIRST EPSS could not be reached") {
+	if err != nil || len(down.Recommendations) == 0 || down.Recommendations[0].Image != base.Recommendations[0].Image || !strings.Contains(strings.Join(down.Warnings, "\n"), "FIRST EPSS could not be reached") {
 		t.Fatalf("EPSS failure broke recommendation: %v %+v", err, down)
 	}
 
@@ -637,8 +649,8 @@ func TestEPSSShadowModeDoesNotChangeRanking(t *testing.T) {
 		err:    &epss.PartialError{Missing: 1, MissingIDs: []string{"CVE-2026-1000"}, Err: cache.ErrOffline},
 	}
 	partRes, err := advise(partSrc).Recommend(ctx, model.Request{Family: "python", ShadowEPSS: true})
-	if err != nil || partRes.Pick == nil || partRes.RunnersUp[0].Vulns.EPSS == nil || partRes.RunnersUp[0].Vulns.EPSS.Missing != 1 || !slices.Contains(partRes.Freshness.Sources, "FIRST EPSS") {
-		t.Fatalf("partial EPSS did not attach summary with Missing=1: err=%v runner=%+v sources=%v", err, partRes.RunnersUp, partRes.Freshness.Sources)
+	if err != nil || len(partRes.Recommendations) == 0 || partRes.Recommendations[0].Vulns.EPSS == nil || partRes.Recommendations[0].Vulns.EPSS.Missing != 1 || !slices.Contains(partRes.Freshness.Sources, "FIRST EPSS") {
+		t.Fatalf("partial EPSS did not attach summary with Missing=1: err=%v recommended=%+v sources=%v", err, partRes.Recommendations, partRes.Freshness.Sources)
 	}
 	if !strings.Contains(strings.Join(partRes.Warnings, "\n"), "FIRST EPSS could not be reached for 1 CVE") {
 		t.Fatalf("missing partial EPSS warning: %v", partRes.Warnings)
@@ -658,7 +670,7 @@ func (s staleDigest) Digest(ctx context.Context, repo, tag string) (string, cach
 func TestStaleRegistryIsNamed(t *testing.T) {
 	c := livetest.New(t).Client(t.TempDir())
 	res, err := advise(staleDigest{c, now.Add(-2 * 24 * time.Hour)}).Recommend(ctx, model.Request{Family: "python", Libc: "glibc"})
-	if err != nil || res.Pick == nil {
+	if err != nil || len(res.Recommendations) == 0 {
 		t.Fatalf("%v %+v", err, res)
 	}
 	if !strings.Contains(strings.Join(res.Warnings, "\n"), "The image registry could not be reached") {
@@ -689,7 +701,7 @@ func TestOfflineEPSSUpdatesOldestData(t *testing.T) {
 
 	// Offline with 60-day-old EPSS must reflect that age in OldestData and offline warning.
 	off, err := advise(agedEPSS{Client: c, at: old, stale: true}).Recommend(ctx, model.Request{Family: "python", Libc: "glibc", Offline: true, ShadowEPSS: true})
-	if err != nil || off.Pick == nil {
+	if err != nil || len(off.Recommendations) == 0 {
 		t.Fatalf("%v %+v", err, off)
 	}
 	if !strings.HasPrefix(off.Freshness.OldestData, wantPrefix) {
@@ -704,7 +716,7 @@ func TestOfflineEPSSUpdatesOldestData(t *testing.T) {
 
 	// Online with >7d stale EPSS omits shadow data and must not taint OldestData or Sources.
 	on, err := advise(agedEPSS{Client: c, at: old, stale: true}).Recommend(ctx, model.Request{Family: "python", Libc: "glibc", ShadowEPSS: true})
-	if err != nil || on.Pick == nil {
+	if err != nil || len(on.Recommendations) == 0 {
 		t.Fatalf("%v %+v", err, on)
 	}
 	if strings.HasPrefix(on.Freshness.OldestData, wantPrefix) || slices.Contains(on.Freshness.Sources, "FIRST EPSS") {

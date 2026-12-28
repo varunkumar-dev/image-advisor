@@ -26,8 +26,8 @@ func TestReviewStaleEPSSIsOptional(t *testing.T) {
 	}{c, reviewData{c}})
 	for _, flag := range []bool{false, true} {
 		res, err := a.Recommend(ctx, model.Request{Family: "python", ShadowEPSS: flag})
-		if err != nil || res.Pick == nil {
-			t.Errorf("epss=%v pick=%v error=%v", flag, res.Pick != nil, err)
+		if err != nil || len(res.Recommendations) == 0 {
+			t.Errorf("epss=%v pick=%v error=%v", flag, len(res.Recommendations) > 0, err)
 		}
 	}
 }
@@ -57,15 +57,15 @@ func TestReviewEOLPerPlatform(t *testing.T) {
 		single := map[string]float64{}
 		for _, arch := range [][]string{{"amd64"}, {"arm64"}, {"amd64", "arm64"}} {
 			res, err := advise(reviewOS{c, eol}).Recommend(ctx, model.Request{Family: "python", Arch: arch, Libc: "glibc"})
-			if err != nil || res.Pick == nil {
+			if err != nil || len(res.Recommendations) == 0 {
 				t.Fatalf("%v %+v", err, res.Rejected)
 			}
 			if len(arch) == 1 {
-				single[arch[0]] = res.Pick.Score
+				single[arch[0]] = res.Recommendations[0].Score
 				continue
 			}
 			for _, name := range arch {
-				if got := res.Pick.ScoreByArch[name]; got != single[name] {
+				if got := res.Recommendations[0].ScoreByArch[name]; got != single[name] {
 					t.Errorf("arm64 EOL=%q, %s scored %.1f alone but %.1f when combined", eol, name, single[name], got)
 				}
 			}

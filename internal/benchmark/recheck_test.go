@@ -22,12 +22,12 @@ func TestRecheckShadowTies(t *testing.T) {
 			t.Fatal(err)
 		}
 		r, err := engine.Recommend(s, req, now)
-		if err != nil || r.Pick == nil {
+		if err != nil || len(r.Recommendations) == 0 {
 			t.Fatalf("fixture: %v %+v", err, r)
 		}
 		pick, score := shadowEPSSPick(imgs, cycles, nil, map[string]epss.Score{}, now)
-		if pick != r.Pick.Image {
-			t.Errorf("without vulnerabilities, current=%s %.1f shadow=%s %.1f (%s first)", r.Pick.Image, r.Pick.Score, pick, score, imgs[0].Tag)
+		if pick != r.Recommendations[0].Image {
+			t.Errorf("without vulnerabilities, current=%s %.1f shadow=%s %.1f (%s first)", r.Recommendations[0].Image, r.Recommendations[0].Score, pick, score, imgs[0].Tag)
 		}
 	}
 }

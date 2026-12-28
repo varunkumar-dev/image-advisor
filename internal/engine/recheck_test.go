@@ -20,10 +20,10 @@ func TestRecheckMixedSupportWarning(t *testing.T) {
 	}
 	i.Platforms = append(i.Platforms, b)
 	res := run(t, snap(i), model.Request{Arch: []string{"amd64", "arm64"}})
-	if res.Pick == nil || res.Pick.ScoredArch != "amd64" {
-		t.Fatalf("fixture: %+v", res.Pick)
+	if len(res.Recommendations) == 0 || res.Recommendations[0].ScoredArch != "amd64" {
+		t.Fatalf("fixture: %+v", res.Recommendations[0])
 	}
-	if res.Pick.Breakdown.Support > 0 && strings.Contains(strings.Join(res.Warnings, " "), "it scores 0 for support") {
-		t.Errorf("scored arch %s gets %.1f support, but warning says zero: %v", res.Pick.ScoredArch, res.Pick.Breakdown.Support, res.Warnings)
+	if res.Recommendations[0].Breakdown.Support > 0 && strings.Contains(strings.Join(res.Warnings, " "), "it scores 0 for support") {
+		t.Errorf("scored arch %s gets %.1f support, but warning says zero: %v", res.Recommendations[0].ScoredArch, res.Recommendations[0].Breakdown.Support, res.Warnings)
 	}
 }

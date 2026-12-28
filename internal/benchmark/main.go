@@ -126,9 +126,11 @@ type ImageReport struct {
 	Error         string                       `json:"error,omitempty"`
 }
 
-// FamilyPick compares recommendations under different scoring inputs.
+// FamilyPick compares the recommendation for one C library under different
+// scoring inputs. Libc is empty when the family is incomplete.
 type FamilyPick struct {
 	Family             string  `json:"family"`
+	Libc               string  `json:"libc,omitempty"`
 	Incomplete         string  `json:"incomplete,omitempty"`
 	GrypeIncomplete    string  `json:"grype_incomplete,omitempty"`
 	CurrentPick        string  `json:"current_pick,omitempty"`
@@ -817,7 +819,8 @@ func withScannerVulns(snap model.Snapshot, group []rawItem, scanner string) mode
 // shadowEPSSPick evaluates a counterfactual shadow formula that weights each
 // (ID, fixable) state by its FIRST EPSS exploitation probability while honoring
 // production eligibility filters (engine.Fits), KEV-free priority, and the
-// production non-security categories.
+// production non-security categories. Like the engine, it only ranks images with
+// the same C library, so the caller passes one group at a time.
 func shadowEPSSPick(imgs []model.Image, cycles []model.Cycle, kev []string, scores map[string]epss.Score, asOf time.Time) (string, float64) {
 	if len(imgs) == 0 || len(imgs[0].Platforms) == 0 {
 		return "", 0
@@ -836,7 +839,6 @@ func shadowEPSSPick(imgs []model.Image, cycles []model.Cycle, kev []string, scor
 	sevPts := map[string]float64{"CRITICAL": 8, "HIGH": 3, "MEDIUM": 1, "UNKNOWN": 1, "LOW": 0.2}
 	type cand struct {
 		img      string
-		libc     string
 		size     float64
 		attacked bool
 		score    float64
@@ -921,7 +923,7 @@ func shadowEPSSPick(imgs []model.Image, cycles []model.Cycle, kev []string, scor
 			}
 		}
 		size := 10.0 * clamp01(1-math.Log10(max(p.SizeMB, 10)/10)/2)
-		cands = append(cands, cand{img: img.Ref(), libc: img.Libc, size: p.SizeMB, attacked: len(exploited) > 0, score: round1(sec + pkg + reb + sup + 5 + size)})
+		cands = append(cands, cand{img: img.Ref(), size: p.SizeMB, attacked: len(exploited) > 0, score: round1(sec + pkg + reb + sup + 5 + size)})
 	}
 	sort.Slice(cands, func(i, j int) bool {
 		if cands[i].attacked != cands[j].attacked {
@@ -929,9 +931,6 @@ func shadowEPSSPick(imgs []model.Image, cycles []model.Cycle, kev []string, scor
 		}
 		if cands[i].score != cands[j].score {
 			return cands[i].score > cands[j].score
-		}
-		if (cands[i].libc == "glibc") != (cands[j].libc == "glibc") {
-			return cands[i].libc == "glibc"
 		}
 		if cands[i].size != cands[j].size {
 			return cands[i].size < cands[j].size
@@ -941,17 +940,7 @@ func shadowEPSSPick(imgs []model.Image, cycles []model.Cycle, kev []string, scor
 	if len(cands) == 0 {
 		return "", 0
 	}
-	best := cands[0]
-	for _, c := range cands[1:] {
-		if c.attacked != best.attacked {
-			break
-		}
-		if best.score-c.score < 3.0+1e-9 && best.libc != "glibc" && c.libc == "glibc" {
-			best = c
-			break
-		}
-	}
-	return best.img, best.score
+	return cands[0].img, cands[0].score
 }
 
 func buildFamilyPicks(familyOrder []string, byFamily map[string][]rawItem, activeScanners []string, support map[string][]model.Cycle, kev []string, epssMap map[string]epss.Score, generatedAt string, asOf time.Time) []FamilyPick {
@@ -1012,44 +1001,51 @@ func buildFamilyPicks(familyOrder []string, byFamily map[string][]rawItem, activ
 		if arch == "" {
 			arch = "amd64"
 		}
-		snap := model.Snapshot{
-			CheckedAt: generatedAt,
-			KEV:       kev,
-			Images:    imgs,
-			Families: map[string]model.Family{
-				fam: {Repo: fam, Cycles: support[fam], DefaultVariant: variant},
-			},
-		}
-		req, err := engine.Normalize(model.Request{Family: fam, Version: version, Variant: variant, Arch: []string{arch}})
-		if err != nil {
-			continue
-		}
-		if res, err := engine.Recommend(snap, req, asOf); err == nil && res.Pick != nil {
-			fp.CurrentPick = res.Pick.Image
-			fp.CurrentScore = res.Pick.Score
-			if len(res.RunnersUp) > 0 {
-				fp.CurrentRunnerUp = res.RunnersUp[0].Image
-				fp.CurrentRunnerScore = res.RunnersUp[0].Score
+		for _, libc := range []string{"glibc", "musl"} {
+			same := slices.DeleteFunc(slices.Clone(imgs), func(i model.Image) bool { return i.Libc != libc })
+			if len(same) == 0 {
+				continue
 			}
-		}
-		if grypeEnabled {
-			if failedGrype > 0 {
-				fp.GrypeIncomplete = fmt.Sprintf("%d of %d images failed grype scan", failedGrype, len(group))
-			} else {
-				gSnap := withScannerVulns(snap, group, "grype")
-				if res, err := engine.Recommend(gSnap, req, asOf); err == nil && res.Pick != nil {
-					fp.GrypeFixablePick = res.Pick.Image
-					fp.GrypeFixableScore = res.Pick.Score
-				}
-				if epssMap != nil {
-					fp.GrypeEPSSPick, fp.GrypeEPSSScore = shadowEPSSPick(gSnap.Images, support[fam], kev, epssMap, asOf)
+			fp := FamilyPick{Family: fam, Libc: libc}
+			snap := model.Snapshot{
+				CheckedAt: generatedAt,
+				KEV:       kev,
+				Images:    same,
+				Families: map[string]model.Family{
+					fam: {Repo: fam, Cycles: support[fam], DefaultVariant: variant},
+				},
+			}
+			req, err := engine.Normalize(model.Request{Family: fam, Version: version, Variant: variant, Arch: []string{arch}})
+			if err != nil {
+				continue
+			}
+			if res, err := engine.Recommend(snap, req, asOf); err == nil && len(res.Recommendations) > 0 {
+				fp.CurrentPick = res.Recommendations[0].Image
+				fp.CurrentScore = res.Recommendations[0].Score
+				if len(res.RunnersUp) > 0 {
+					fp.CurrentRunnerUp = res.RunnersUp[0].Image
+					fp.CurrentRunnerScore = res.RunnersUp[0].Score
 				}
 			}
+			if grypeEnabled {
+				if failedGrype > 0 {
+					fp.GrypeIncomplete = fmt.Sprintf("%d of %d images failed grype scan", failedGrype, len(group))
+				} else {
+					gSnap := withScannerVulns(snap, group, "grype")
+					if res, err := engine.Recommend(gSnap, req, asOf); err == nil && len(res.Recommendations) > 0 {
+						fp.GrypeFixablePick = res.Recommendations[0].Image
+						fp.GrypeFixableScore = res.Recommendations[0].Score
+					}
+					if epssMap != nil {
+						fp.GrypeEPSSPick, fp.GrypeEPSSScore = shadowEPSSPick(gSnap.Images, support[fam], kev, epssMap, asOf)
+					}
+				}
+			}
+			if epssMap != nil {
+				fp.ShadowEPSSPick, fp.ShadowEPSSScore = shadowEPSSPick(same, support[fam], kev, epssMap, asOf)
+			}
+			out = append(out, fp)
 		}
-		if epssMap != nil {
-			fp.ShadowEPSSPick, fp.ShadowEPSSScore = shadowEPSSPick(imgs, support[fam], kev, epssMap, asOf)
-		}
-		out = append(out, fp)
 	}
 	return out
 }
@@ -1224,11 +1220,11 @@ func renderMarkdown(rep Report) string {
 	// Family picks table.
 	if len(rep.Families) > 0 {
 		b.WriteString("\n## Family Pick Comparison (Counterfactual Shadow Rules)\n\n")
-		b.WriteString("| Family | Current Pick (OSV Fixable) | Runner-Up | Grype Fixable Pick | Shadow EPSS (OSV) | Shadow EPSS (Grype) |\n")
-		b.WriteString("| --- | --- | --- | --- | --- | --- |\n")
+		b.WriteString("| Family | C library | Current Pick (OSV Fixable) | Runner-Up | Grype Fixable Pick | Shadow EPSS (OSV) | Shadow EPSS (Grype) |\n")
+		b.WriteString("| --- | --- | --- | --- | --- | --- | --- |\n")
 		for _, f := range rep.Families {
 			if f.Incomplete != "" {
-				fmt.Fprintf(&b, "| `%s` | incomplete (%s) | - | incomplete | incomplete | incomplete |\n", f.Family, mdCell(f.Incomplete))
+				fmt.Fprintf(&b, "| `%s` | - | incomplete (%s) | - | incomplete | incomplete | incomplete |\n", f.Family, mdCell(f.Incomplete))
 				continue
 			}
 			cur := "none"
@@ -1255,8 +1251,8 @@ func renderMarkdown(rep Report) string {
 			} else if f.GrypeEPSSPick != "" {
 				gEPSS = fmt.Sprintf("`%s` (%.1f)", f.GrypeEPSSPick, f.GrypeEPSSScore)
 			}
-			fmt.Fprintf(&b, "| `%s` | %s | %s | %s | %s | %s |\n",
-				f.Family, cur, runner, gFix, sEPSS, gEPSS)
+			fmt.Fprintf(&b, "| `%s` | %s | %s | %s | %s | %s | %s |\n",
+				f.Family, f.Libc, cur, runner, gFix, sEPSS, gEPSS)
 		}
 	}
 	return b.String()

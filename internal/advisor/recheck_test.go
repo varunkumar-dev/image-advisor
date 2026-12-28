@@ -22,7 +22,7 @@ func TestRecheckEPSSJSON(t *testing.T) {
 	c := livetest.New(t).Client(t.TempDir())
 	c.EPSSClient = &epss.Client{HTTP: srv.Client(), Base: srv.URL, Cache: c.Cache}
 	res, err := advise(c).Recommend(ctx, model.Request{Family: "python", Libc: "glibc", ShadowEPSS: true})
-	if err != nil || res.Pick == nil {
+	if err != nil || len(res.Recommendations) == 0 {
 		t.Fatalf("fixture: %v %+v", err, res)
 	}
 	if _, err := json.Marshal(res); err != nil {
@@ -42,10 +42,10 @@ func TestRecheckEPSSMixedDates(t *testing.T) {
 		"CVE-2026-2000": {CVE: "CVE-2026-2000", EPSS: 0.01, Date: "2026-12-24"},
 	}}}
 	res, err := advise(src).Recommend(ctx, model.Request{Family: "python", Libc: "glibc", ShadowEPSS: true})
-	if err != nil || res.Pick == nil || res.Pick.Vulns.EPSS == nil {
+	if err != nil || len(res.Recommendations) == 0 || res.Recommendations[0].Vulns.EPSS == nil {
 		t.Fatalf("fixture: %v %+v", err, res)
 	}
-	s := res.Pick.Vulns.EPSS
+	s := res.Recommendations[0].Vulns.EPSS
 	if s.MaxScore == 0.9 && s.Date == "2026-12-24" {
 		t.Errorf("summary presents an older peak under the newer date: %+v", s)
 	}

@@ -6,19 +6,21 @@ What is done, what is not, and how the results compare with Trivy.
 
 - **Core engine and command line.** The same data always gives the same answer.
 - **MCP server.** A test client gets a pinned image from the real program.
-- **Fair comparison across distributions.** Vulnerabilities with no fix don't count, unless they're being used in attacks. Before, Alpine won in all 13 image families we checked that offer it alongside Debian or Ubuntu. Now it wins in 2.
+- **Fair comparison across distributions.** Vulnerabilities with no fix don't count, unless they're being used in attacks. Counting them made Alpine win in all 13 image families we checked that offer it alongside Debian or Ubuntu, and leaving them out made it lose in 11. So since 28 December 2026 the score only ranks images with the same C library. The answer recommends the best one with glibc and the best one with musl, and says how to choose.
 - **Trials in three AI coding agents**, on 24 and 25 December 2026. The model called the tool without being asked in every project: 2 of 2 in Claude Code, 1 of 1 in Codex and 2 of 2 in Antigravity. Every image built and ran.
 - **Live lookups** for all Docker Official Images. They replaced the saved scans.
 - **Ready-made downloads.** The Release workflow, started by hand with a version number, builds them for macOS, Linux and Windows, with the licences of the code they contain, and puts them in a draft release, along with one MCP bundle for all systems and its entry for the MCP registry. Publishing the draft makes the version tag and lists the version in the MCP registry.
 - **Eight reviews**, on 25 and 26 December 2026. Every finding that held up is fixed. Most were about missing, old or mismatched data making an image look better than it is.
 - **Scoring P0–P3 improvements**, on 27 and 28 December 2026:
   - **P0:** Separated deduplicated installed package counts (`PackageCount`, filtering out Docker Scout synthetic source entries across both `arch=`-tagged and `GENERATED_FROM`-only SBOMs, bundled `pip/_vendor` libraries, Rocky RPM doubles, and Ubuntu Pro copies) from OSV lookup packages; added Linux OS EOL to support scoring, narrowed the tiebreaker, and promoted Debian `high` urgency to `CRITICAL` when CVSS >= 9.0.
-  - **P1:** Added a repeatable fixed-digest benchmark harness (`go run ./internal/benchmark`) with 24 pinned builds across 11 families (`testdata/benchmark-digests.json`). Results against Grype (`docs/benchmark-2026-12-28.md`, `security` priority): 97.2% overall recall (99.5% Debian/Ubuntu, 60.6% Alpine), 98.0% overall severity agreement (99.0% Debian/Ubuntu, 72.0% Alpine), 11/11 family pick parity.
+  - **P1:** Added a repeatable fixed-digest benchmark harness (`go run ./internal/benchmark`) with 24 pinned builds across 11 families (`testdata/benchmark-digests.json`). Results against Grype (`docs/benchmark-2026-12-28.md`, `security` priority): 97.2% overall recall (99.5% Debian/Ubuntu, 60.6% Alpine), 98.0% overall severity agreement (99.0% Debian/Ubuntu, 72.0% Alpine), and the same pick from either source in the 2 of 22 groups (family and C library) that hold more than one image.
   - **P2:** Added FIRST EPSS shadow-mode enrichment (`internal/epss`, `--epss` CLI flag). Confirmed 88.3% of unfixed CVEs sit below 1% EPSS, while old `unimportant` CVEs like `CVE-2011-3389` (73.6% EPSS) confirm EPSS must stay shadow-only without applicability filtering.
   - **P3:** Looked into VEX, files in which a publisher says that a vulnerability doesn't affect its product, and left it out. None of the 24 benchmark images has one, Canonical's is a single 88 MB download, and a wrong statement could hide a real vulnerability.
 
 ## Not done
 
+- See how well AI agents choose between the two recommendations, on projects that do and don't work on Alpine.
+- Cover free hardened images, such as Chainguard's.
 - Try the downloads on Intel Macs, Windows and Linux ARM. They are built and checked, but not run. The Linux one for Intel and AMD runs in every check, and a reviewer ran the one for Apple silicon.
 - Sign the Mac and Windows programs.
 - Check for vulnerable dependencies automatically.

@@ -130,21 +130,30 @@ type Request struct {
 
 // Result is the answer to a Request.
 type Result struct {
-	UseCase       string     `json:"use_case"`
-	Arch          []string   `json:"arch"`              // processor types that were checked
-	Summary       string     `json:"summary,omitempty"` // the pick's vulnerabilities in words
-	Why           string     `json:"why,omitempty"`     // why the pick won
-	Tiebreaker    string     `json:"-"`                 // set when scores were too close to decide; Why repeats it
-	Pick          *Scored    `json:"pick,omitempty"`
-	RunnersUp     []Scored   `json:"runners_up"`
-	OtherCompared []Scored   `json:"other_compared"`
-	Rejected      []Rejected `json:"rejected"`
-	OtherVariants []string   `json:"other_variants"`
-	Message       string     `json:"message,omitempty"`
-	Freshness     Freshness  `json:"freshness"`
-	Warnings      []string   `json:"warnings"`
-	NextSteps     []string   `json:"next_steps"`
-	UpdateNotice  string     `json:"update_notice,omitempty"` // set when a newer release of this program is available
+	UseCase string   `json:"use_case"`
+	Arch    []string `json:"arch"` // processor types that were checked
+	// HowToChoose is set when there are two recommendations.
+	HowToChoose string `json:"how_to_choose,omitempty"`
+	// Recommendations has the best image with glibc and the best one with musl,
+	// in that order, when both are on offer. Otherwise it has the best image, or
+	// nothing when none fits.
+	Recommendations []Recommendation `json:"recommendations"`
+	RunnersUp       []Scored         `json:"runners_up"`
+	OtherCompared   []Scored         `json:"other_compared"`
+	Rejected        []Rejected       `json:"rejected"`
+	OtherVariants   []string         `json:"other_variants"`
+	Message         string           `json:"message,omitempty"`
+	Freshness       Freshness        `json:"freshness"`
+	Warnings        []string         `json:"warnings"`
+	NextSteps       []string         `json:"next_steps"`
+	UpdateNotice    string           `json:"update_notice,omitempty"` // set when a newer release of this program is available
+}
+
+// Recommendation is an image to use, with the reasons in words.
+type Recommendation struct {
+	Scored
+	Summary string `json:"summary"` // its vulnerabilities
+	Why     string `json:"why"`     // why it is ahead of the images it was ranked with
 }
 
 // Scored is an image that passed every filter.
@@ -152,7 +161,7 @@ type Scored struct {
 	Image  string `json:"image"`
 	Pinned string `json:"pinned"`
 	// DigestByArch names the builds that were checked. Pinned covers every
-	// processor type. Only the pick has it, to keep the answer short.
+	// processor type. Only recommendations have it, to keep the answer short.
 	DigestByArch map[string]string `json:"digest_by_arch,omitempty"`
 	Version      string            `json:"version,omitempty"`
 	Variant      string            `json:"variant"`
@@ -188,22 +197,9 @@ type Breakdown struct {
 type VulnCount struct {
 	Total           int `json:"total"`
 	Fixable         int `json:"fixable"`
+	Unfixed         int `json:"unfixed"`
 	FixableCritHigh int `json:"fixable_critical_high"`
 	UnfixedCritHigh int `json:"unfixed_critical_high"`
-}
-
-// Add counts one more.
-func (c *VulnCount) Add(v Vuln) {
-	c.Total++
-	switch {
-	case v.Fixable && v.Severe():
-		c.Fixable++
-		c.FixableCritHigh++
-	case v.Fixable:
-		c.Fixable++
-	case v.Severe():
-		c.UnfixedCritHigh++
-	}
 }
 
 // EPSSSummary is shadow-mode exploit-prediction telemetry from FIRST EPSS.

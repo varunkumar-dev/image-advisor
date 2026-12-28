@@ -14,7 +14,7 @@ go run ./internal/benchmark
 
 - **Permanent-ID recall (excluding Debian `TEMP-*`):** **97.2%** (`2,676 / 2,753`) — **Debian/Ubuntu:** **99.5%** (`2,576 / 2,588`); **Alpine:** **60.6%** (`100 / 165`, where all 65 Grype-only Alpine entries are `cpe-match`: 57 unfixed and 8 fixable)
 - **Severity agreement on shared CVEs:** **98.0%** (`2,622 / 2,676`) — **Debian/Ubuntu:** **99.0%** (`2,550 / 2,576`) after normalizing Debian's `high` urgency ceiling against CVSS `>= 9.0`; **Alpine:** **72.0%** (`72 / 100`)
-- **Family pick parity (`OSV fixable` vs. `Grype fixable`, `security` priority):** **11 / 11 (100%)** identical picks *(note: agreement with another scanner validates OSV parity, not real-world applicability or the `balanced`/`size` presets)*
+- **Pick parity (`OSV fixable` vs. `Grype fixable`, `security` priority):** the same image in both groups that have more than one to choose from *(note: that is little evidence, and agreement with another scanner validates OSV parity, not real-world applicability or the `balanced`/`size` presets)*
 - **Unfixed CVE asymmetry:**
   - Alpine: **OSV = 1** vs. **Grype = 58** (57 of Grype's 58 unfixed Alpine findings are `cpe-match`; 65 Alpine findings total are `cpe-match`)
   - Debian/Ubuntu: **OSV = 2,560** vs. **Grype = 2,531**
@@ -54,19 +54,32 @@ go run ./internal/benchmark
 
 ### Family pick comparison
 
-| Family | Current Pick (OSV Fixable) | Grype Fixable Pick | Shadow EPSS (OSV) | Shadow EPSS (Grype) |
-| --- | --- | --- | --- | --- |
-| `python` | `python:3.15-slim` (91.7) | `python:3.15-slim` (90.3) | `python:3.15-slim` (90.2) | `python:3.15-slim` (89.7) |
-| `node` | `node:26-slim` (57.5) | `node:26-slim` (57.5) | `node:26-slim` (65.4) | `node:26-slim` (65.4) |
-| `php` | `php:8.6` (91.9) | `php:8.6` (91.9) | `php:8.6-alpine` (93.5) | `php:8.6-alpine` (90.6) |
-| `nginx` | `nginx:1.31` (84.4) | `nginx:1.31` (84.4) | `nginx:1.31-alpine-slim` (80.2) | `nginx:1.31-alpine-slim` (77.4) |
-| `httpd` | `httpd:2.4` (85.8) | `httpd:2.4` (85.8) | `httpd:2.4-alpine` (85.3) | `httpd:2.4-alpine` (82.5) |
-| `haproxy` | `haproxy:3.4` (96.4) | `haproxy:3.4` (96.4) | `haproxy:3.4` (92.6) | `haproxy:3.4` (92.7) |
-| `memcached` | `memcached:1.6` (87.3) | `memcached:1.6` (87.3) | `memcached:1.6-alpine` (86.9) | `memcached:1.6` (83.5) |
-| `redis` | `redis:8.12` (86.1) | `redis:8.12` (86.1) | `redis:8.12` (82.3) | `redis:8.12` (82.3) |
-| `postgres` | `postgres:19` (51.2) | `postgres:19` (92.3) | `postgres:19` (58.5) | `postgres:19` (86.2) |
-| `golang` | `golang:1.27-alpine` (80.0) | `golang:1.27-alpine` (75.6) | `golang:1.27-alpine` (82.6) | `golang:1.27-alpine` (80.0) |
-| `eclipse-temurin` | `eclipse-temurin:25-jre-noble` (80.1) | `eclipse-temurin:25-jre-noble` (80.1) | `eclipse-temurin:25-jre-noble` (85.4) | `eclipse-temurin:25-jre-noble` (85.4) |
+The score only ranks images with the same C library, so each family has a row for glibc and one for musl. Only `python` with glibc and `nginx` with musl have more than one image to choose from here.
+
+| Family | C library | Current Pick (OSV Fixable) | Runner-Up | Grype Fixable Pick | Shadow EPSS (OSV) | Shadow EPSS (Grype) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `python` | glibc | `python:3.15-slim` (91.7) | `python:3.15` (68.3) | `python:3.15-slim` (90.3) | `python:3.15-slim` (90.1) | `python:3.15-slim` (89.7) |
+| `python` | musl | `python:3.15-alpine` (86.6) | - | `python:3.15-alpine` (82.2) | `python:3.15-alpine` (91.2) | `python:3.15-alpine` (88.4) |
+| `node` | glibc | `node:26-slim` (57.5) | - | `node:26-slim` (57.5) | `node:26-slim` (65.4) | `node:26-slim` (65.4) |
+| `node` | musl | `node:26-alpine` (57.9) | - | `node:26-alpine` (57.0) | `node:26-alpine` (67.0) | `node:26-alpine` (66.2) |
+| `php` | glibc | `php:8.6` (91.9) | - | `php:8.6` (91.9) | `php:8.6` (80.8) | `php:8.6` (80.9) |
+| `php` | musl | `php:8.6-alpine` (90.9) | - | `php:8.6-alpine` (86.5) | `php:8.6-alpine` (93.5) | `php:8.6-alpine` (90.6) |
+| `nginx` | glibc | `nginx:1.31` (84.4) | - | `nginx:1.31` (84.4) | `nginx:1.31` (72.3) | `nginx:1.31` (72.4) |
+| `nginx` | musl | `nginx:1.31-alpine-slim` (74.0) | `nginx:1.31-alpine` (71.7) | `nginx:1.31-alpine-slim` (69.9) | `nginx:1.31-alpine-slim` (80.2) | `nginx:1.31-alpine-slim` (77.4) |
+| `httpd` | glibc | `httpd:2.4` (85.8) | - | `httpd:2.4` (85.8) | `httpd:2.4` (74.6) | `httpd:2.4` (73.2) |
+| `httpd` | musl | `httpd:2.4-alpine` (82.7) | - | `httpd:2.4-alpine` (78.4) | `httpd:2.4-alpine` (85.3) | `httpd:2.4-alpine` (82.5) |
+| `haproxy` | glibc | `haproxy:3.4` (96.4) | - | `haproxy:3.4` (96.4) | `haproxy:3.4` (92.6) | `haproxy:3.4` (92.7) |
+| `haproxy` | musl | `haproxy:3.4-alpine` (92.8) | - | `haproxy:3.4-alpine` (88.4) | `haproxy:3.4-alpine` (95.4) | `haproxy:3.4-alpine` (92.9) |
+| `memcached` | glibc | `memcached:1.6` (87.3) | - | `memcached:1.6` (87.3) | `memcached:1.6` (83.4) | `memcached:1.6` (83.5) |
+| `memcached` | musl | `memcached:1.6-alpine` (84.3) | - | `memcached:1.6-alpine` (80.0) | `memcached:1.6-alpine` (86.9) | `memcached:1.6-alpine` (84.4) |
+| `redis` | glibc | `redis:8.12` (86.1) | - | `redis:8.12` (86.1) | `redis:8.12` (82.3) | `redis:8.12` (82.3) |
+| `redis` | musl | `redis:8.12-alpine` (76.6) | - | `redis:8.12-alpine` (71.4) | `redis:8.12-alpine` (80.7) | `redis:8.12-alpine` (77.4) |
+| `postgres` | glibc | `postgres:19` (51.2) | - | `postgres:19` (92.3) | `postgres:19` (58.5) | `postgres:19` (86.2) |
+| `postgres` | musl | `postgres:19-alpine` (51.9) | - | `postgres:19-alpine` (78.6) | `postgres:19-alpine` (60.4) | `postgres:19-alpine` (84.9) |
+| `golang` | glibc | `golang:1.27` (63.1) | - | `golang:1.27` (63.1) | `golang:1.27` (55.5) | `golang:1.27` (55.6) |
+| `golang` | musl | `golang:1.27-alpine` (80.0) | - | `golang:1.27-alpine` (75.6) | `golang:1.27-alpine` (82.6) | `golang:1.27-alpine` (80.0) |
+| `eclipse-temurin` | glibc | `eclipse-temurin:25-jre-noble` (80.1) | - | `eclipse-temurin:25-jre-noble` (80.1) | `eclipse-temurin:25-jre-noble` (85.4) | `eclipse-temurin:25-jre-noble` (85.4) |
+| `eclipse-temurin` | musl | `eclipse-temurin:25-jre-alpine` (66.8) | - | `eclipse-temurin:25-jre-alpine` (64.3) | `eclipse-temurin:25-jre-alpine` (75.7) | `eclipse-temurin:25-jre-alpine` (73.6) |
 
 ## P2: Shadow FIRST EPSS Findings
 
@@ -84,4 +97,4 @@ go run ./internal/benchmark
 | **User-supplied OpenVEX** | OpenVEX v0.2.0 JSON | Would need a statement pinned to the exact digest, rewritten after every rebuild | **Not adopted** |
 | **Canonical Ubuntu VEX** (`security-metadata.canonical.com/vex/`) | 88.2 MB monolithic `vex-all.tar.xz` | No per-CVE/per-image API; Ubuntu OSV advisories already give 100% recall & 100% severity agreement on `eclipse-temurin:25-jre-noble` | **Do not bundle or download** (preserves zero-DB design) |
 | **Debian Security Tracker** | Embedded in OSV (`ecosystem_specific.urgency`) | Keyed by source package (`perl`, `sqlite3`), so it cannot distinguish `perl-base` vs `perl-modules` or `libsqlite3-0` vs `sqlite3` CLI | Keep existing OSV integration (already achieves 98.3–99.3% severity agreement with Grype) |
-| **Alpine `secdb`** | No unfixed VEX | Grype's 58 unfixed Alpine findings are 98% `cpe-match` (57/58) | Keep current fixable-only cross-distro scoring rule |
+| **Alpine `secdb`** | No unfixed VEX | Grype's 58 unfixed Alpine findings are 98% `cpe-match` (57/58) | Keep the fixable-only scoring rule, and do not rank Alpine against other distributions |

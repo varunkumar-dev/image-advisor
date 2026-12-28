@@ -49,7 +49,7 @@ Usage:
   image-advisor mcp                                    run as an MCP server
   image-advisor version
 
-recommend exits with 0 when it recommends an image, 2 when no image fits the
+recommend exits with 0 when it recommends one or two images, 2 when no image fits the
 request, 3 when one might but could not be checked, and 1 for any other problem.
 
 Run a command with -h to see its options.
@@ -83,7 +83,7 @@ const (
 func (n noPick) Error() string { return "no image was recommended" }
 
 func outcome(r model.Result) error {
-	if r.Pick != nil {
+	if len(r.Recommendations) > 0 {
 		return nil
 	}
 	if slices.ContainsFunc(r.Rejected, func(x model.Rejected) bool { return x.Filter == "cannot-check" }) {
@@ -156,7 +156,7 @@ func recommend(ctx context.Context, args []string, out io.Writer) error {
 	f.StringVar(&r.OS, "os", "any", "distribution, such as debian")
 	f.StringVar(&r.NeedsShell, "needs-shell", "unknown", "yes, no or unknown")
 	sources := f.String("sources", "official,verified", "allowed publishers, separated by commas")
-	f.IntVar(&r.MaxCandidates, "max-candidates", 5, "ranked images to show, 1 to 10")
+	f.IntVar(&r.MaxCandidates, "max-candidates", 5, "images to show, 1 to 10; recommendations are always shown")
 	f.Float64Var(&r.MaxSizeMB, "max-size-mb", 0, "largest compressed download (0 = no limit)")
 	f.StringVar(&r.Priority, "priority", "security", "security, balanced or size")
 	f.BoolVar(&r.Offline, "offline", false, "use only what earlier requests saved")
@@ -183,27 +183,27 @@ func recommend(ctx context.Context, args []string, out io.Writer) error {
 }
 
 func printText(w io.Writer, r model.Result) {
-	if r.Pick == nil {
+	if len(r.Recommendations) == 0 {
 		fmt.Fprintln(w, r.Message)
 	} else {
-		fmt.Fprintf(w, "FROM %s\n\n%s\n%s\n", r.Pick.Pinned, r.Why, r.Summary)
-		if e := r.Pick.Vulns.EPSS; e != nil {
-			date := ""
-			if e.Date != "" {
-				date = " (" + e.Date + ")"
+		var all []model.Scored
+		for n, p := range r.Recommendations {
+			if n > 0 {
+				fmt.Fprintln(w)
 			}
-			missing := ""
-			if e.Missing > 0 {
-				missing = fmt.Sprintf(", %d unavailable", e.Missing)
+			fmt.Fprintf(w, "FROM %s\n\n%s\n%s\n", p.Pinned, p.Why, p.Summary)
+			if p.Vulns.EPSS != nil {
+				printEPSS(w, *p.Vulns.EPSS)
 			}
-			fmt.Fprintf(w, "Shadow EPSS%s: %d scored%s, max %.1f%% (fixable %.1f%%, unfixed %.1f%%), %d high-risk (>=10%%). Does not affect score.\n",
-				date, e.Scored, missing, e.MaxScore*100, e.MaxFixable*100, e.MaxUnfixed*100, e.HighRisk)
+			all = append(all, p.Scored)
+		}
+		if r.HowToChoose != "" {
+			fmt.Fprintf(w, "\nHow to choose: %s\n\n", r.HowToChoose)
 		}
 		fmt.Fprintf(w, "Checked for %s. The digest can cover other processor types, which were not checked.\n\n", strings.Join(r.Arch, " and "))
-		fmt.Fprintf(w, "%-34s %6s %9s %7s %8s %11s  %-15s  %s\n", "IMAGE", "SCORE", "SIZE MB", "VULNS", "FIXABLE", "REBUILT", "SUPPORTED UNTIL", "LINUX UNTIL")
-		all := append([]model.Scored{*r.Pick}, r.RunnersUp...)
-		for _, s := range append(all, r.OtherCompared...) {
-			fmt.Fprintf(w, "%-34s %6.1f %9.1f %7d %8d %11s  %-15s  %s\n", s.Image, s.Score, s.SizeMB, s.Vulns.Total, s.Vulns.Fixable, orUnknown(s.Rebuilt), orUnknown(s.Supported), orUnknown(s.OSSupported))
+		fmt.Fprintf(w, "%-34s %6s %9s %7s %8s %7s %11s  %-15s  %s\n", "IMAGE", "SCORE", "SIZE MB", "VULNS", "FIXABLE", "NO FIX", "REBUILT", "SUPPORTED UNTIL", "LINUX UNTIL")
+		for _, s := range slices.Concat(all, r.RunnersUp, r.OtherCompared) {
+			fmt.Fprintf(w, "%-34s %6.1f %9.1f %7d %8d %7d %11s  %-15s  %s\n", s.Image, s.Score, s.SizeMB, s.Vulns.Total, s.Vulns.Fixable, s.Vulns.Unfixed, orUnknown(s.Rebuilt), orUnknown(s.Supported), orUnknown(s.OSSupported))
 		}
 	}
 	for _, x := range r.Rejected {
@@ -215,13 +215,26 @@ func printText(w io.Writer, r model.Result) {
 	for _, x := range r.Warnings {
 		fmt.Fprintf(w, "Warning: %s\n", x)
 	}
-	if len(r.NextSteps) > 1 { // the first one repeats the FROM line
+	if len(r.NextSteps) > 1 { // the first one repeats what is at the top
 		fmt.Fprintf(w, "Next: %s\n", strings.Join(r.NextSteps[1:], " "))
 	}
 	fmt.Fprintf(w, "\nChecked %s. Oldest data used: %s.\n", r.Freshness.CheckedAt, r.Freshness.OldestData)
 	if r.UpdateNotice != "" {
 		fmt.Fprintf(w, "\n%s\n", r.UpdateNotice)
 	}
+}
+
+func printEPSS(w io.Writer, e model.EPSSSummary) {
+	date := ""
+	if e.Date != "" {
+		date = " (" + e.Date + ")"
+	}
+	missing := ""
+	if e.Missing > 0 {
+		missing = fmt.Sprintf(", %d unavailable", e.Missing)
+	}
+	fmt.Fprintf(w, "Shadow EPSS%s: %d scored%s, max %.1f%% (fixable %.1f%%, unfixed %.1f%%), %d high-risk (>=10%%). Does not affect score.\n",
+		date, e.Scored, missing, e.MaxScore*100, e.MaxFixable*100, e.MaxUnfixed*100, e.HighRisk)
 }
 
 func orUnknown(s string) string {

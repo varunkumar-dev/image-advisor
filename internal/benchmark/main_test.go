@@ -188,17 +188,19 @@ func TestRenderMarkdownScannerErrorAndIncompleteFamily(t *testing.T) {
 	}
 
 	picks := buildFamilyPicks([]string{"python", "nginx", "golang"}, byFamily, []string{"grype"}, cycles, nil, nil, "2026-12-28T00:00:00Z", asOf)
-	if len(picks) != 3 {
+	if len(picks) != 4 {
 		t.Fatalf("got %d picks: %+v", len(picks), picks)
 	}
 	if picks[0].Family != "python" || picks[0].Incomplete == "" || picks[0].CurrentPick != "" {
 		t.Fatalf("partial family should be marked incomplete without a pick: %+v", picks[0])
 	}
-	if picks[1].Family != "nginx" || picks[1].Incomplete != "" || picks[1].CurrentPick == "" || picks[1].GrypeIncomplete == "" || picks[1].GrypeFixablePick != "" {
-		t.Fatalf("partial grype family should keep OSV pick and mark grype incomplete: %+v", picks[1])
+	for n, libc := range []string{"glibc", "musl"} {
+		if p := picks[1+n]; p.Family != "nginx" || p.Libc != libc || p.Incomplete != "" || p.CurrentPick == "" || p.GrypeIncomplete == "" || p.GrypeFixablePick != "" {
+			t.Fatalf("partial grype family should keep a pick for %s and mark grype incomplete: %+v", libc, p)
+		}
 	}
-	if picks[2].Family != "golang" || picks[2].Incomplete != "mixed versions, architectures in corpus" || picks[2].CurrentPick != "" {
-		t.Fatalf("mixed family should be marked incomplete instead of dropped: %+v", picks[2])
+	if picks[3].Family != "golang" || picks[3].Incomplete != "mixed versions, architectures in corpus" || picks[3].CurrentPick != "" {
+		t.Fatalf("mixed family should be marked incomplete instead of dropped: %+v", picks[3])
 	}
 
 	md := renderMarkdown(Report{
@@ -217,13 +219,13 @@ func TestRenderMarkdownScannerErrorAndIncompleteFamily(t *testing.T) {
 	if !strings.Contains(md, "- **Scanner errors (grype):** 1 image failed") {
 		t.Fatalf("missing scanner errors summary:\n%s", md)
 	}
-	if !strings.Contains(md, "| `python` | incomplete (1 of 2 images failed lookup) |") {
+	if !strings.Contains(md, "| `python` | - | incomplete (1 of 2 images failed lookup) |") {
 		t.Fatalf("missing incomplete family row:\n%s", md)
 	}
 	if !strings.Contains(md, "incomplete (1 of 2 images failed grype scan)") {
 		t.Fatalf("missing incomplete grype column:\n%s", md)
 	}
-	if !strings.Contains(md, "| `golang` | incomplete (mixed versions, architectures in corpus) |") {
+	if !strings.Contains(md, "| `golang` | - | incomplete (mixed versions, architectures in corpus) |") {
 		t.Fatalf("missing mixed family row:\n%s", md)
 	}
 }

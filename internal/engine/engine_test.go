@@ -45,6 +45,25 @@ func run(t *testing.T, s model.Snapshot, r model.Request) model.Result {
 	return res
 }
 
+// images lists the recommendations, then the others that are shown.
+func images(res model.Result) (best, rest []string) {
+	for _, i := range res.Recommendations {
+		best = append(best, strings.TrimPrefix(i.Image, "python:"))
+	}
+	for _, i := range slices.Concat(res.RunnersUp, res.OtherCompared) {
+		rest = append(rest, strings.TrimPrefix(i.Image, "python:"))
+	}
+	return best, rest
+}
+
+func shown(res model.Result) []model.Scored {
+	var out []model.Scored
+	for _, i := range res.Recommendations {
+		out = append(out, i.Scored)
+	}
+	return slices.Concat(out, res.RunnersUp, res.OtherCompared)
+}
+
 func rejected(res model.Result, image string) string {
 	for _, r := range res.Rejected {
 		if r.Image == image {
@@ -59,7 +78,7 @@ func TestWorkedExample(t *testing.T) {
 	s := load(t)
 	order := func(res model.Result) string {
 		out := ""
-		for _, i := range append([]model.Scored{*res.Pick}, res.RunnersUp...) {
+		for _, i := range shown(res) {
 			out += fmt.Sprintf("%s %v ", strings.TrimPrefix(i.Image, "python:"), i.Score)
 		}
 		return out
@@ -82,21 +101,21 @@ func TestWorkedExample(t *testing.T) {
 			}
 		}
 	}
-	if full := res.RunnersUp[1].Vulns; full.Total != 1432-836 || full.Fixable != 8 {
+	if full := res.RunnersUp[0].Vulns; full.Total != 1432-836 || full.Fixable != 8 || full.Unfixed != full.Total-8 {
 		t.Fatalf("full image counts = %+v", full)
 	}
-	if !strings.Contains(strings.Join(res.Warnings, "\n"), "not directly comparable") {
+	if !strings.Contains(strings.Join(res.Warnings, "\n"), "so python:3.13-alpine can have more than are shown") {
 		t.Fatalf("no cross-distribution warning: %v", res.Warnings)
 	}
 }
 
 func TestGlibcPicksSlim(t *testing.T) {
 	res := run(t, load(t), model.Request{Libc: "glibc"})
-	if res.Pick.Image != "python:3.13-slim" || rejected(res, "python:3.13-alpine") != "libc" {
-		t.Fatalf("pick %v rejected %v", res.Pick.Image, res.Rejected)
+	if res.Recommendations[0].Image != "python:3.13-slim" || rejected(res, "python:3.13-alpine") != "libc" {
+		t.Fatalf("pick %v rejected %v", res.Recommendations[0].Image, res.Rejected)
 	}
-	if !strings.HasPrefix(res.Pick.Pinned, "python:3.13-slim@sha256:") {
-		t.Fatalf("not pinned: %s", res.Pick.Pinned)
+	if !strings.HasPrefix(res.Recommendations[0].Pinned, "python:3.13-slim@sha256:") {
+		t.Fatalf("not pinned: %s", res.Recommendations[0].Pinned)
 	}
 }
 
@@ -167,8 +186,8 @@ func TestFilters(t *testing.T) {
 			if got := rejected(res, "python:x"); got != c.want {
 				t.Fatalf("filter = %q, want %q", got, c.want)
 			}
-			if c.want != "" && (res.Pick != nil || !strings.Contains(res.Message, c.want)) {
-				t.Fatalf("no clear message: pick %v, %q", res.Pick, res.Message)
+			if c.want != "" && (len(res.Recommendations) > 0 || !strings.Contains(res.Message, c.want)) {
+				t.Fatalf("no clear message: pick %v, %q", res.Recommendations[0], res.Message)
 			}
 		})
 	}
@@ -177,82 +196,135 @@ func TestFilters(t *testing.T) {
 func TestDefaultVersionPrefersLTS(t *testing.T) {
 	s := snap(small("26", func(i *model.Image) { i.Version = "26" }), small("27", func(i *model.Image) { i.Version = "27" }))
 	s.Families["python"] = model.Family{Cycles: []model.Cycle{{Name: "27", EOL: "2030-01-01", LTS: "2027-10-01"}, {Name: "26", EOL: "2029-04-30", LTS: "2026-10-28"}}}
-	if res := run(t, s, model.Request{}); res.Pick.Image != "python:26" {
-		t.Fatalf("picked %s", res.Pick.Image)
+	if res := run(t, s, model.Request{}); res.Recommendations[0].Image != "python:26" {
+		t.Fatalf("picked %s", res.Recommendations[0].Image)
 	}
-	if res := run(t, s, model.Request{Version: "27"}); res.Pick.Image != "python:27" {
-		t.Fatalf("explicit version ignored: %s", res.Pick.Image)
+	if res := run(t, s, model.Request{Version: "27"}); res.Recommendations[0].Image != "python:27" {
+		t.Fatalf("explicit version ignored: %s", res.Recommendations[0].Image)
 	}
 }
 
-func TestTiePrefersGlibcThenSize(t *testing.T) {
-	size := func(mb float64, libc string) func(*model.Image) {
-		return func(i *model.Image) { i.Platforms[0].SizeMB = mb; i.Libc = libc }
+// Debian and Alpine report vulnerabilities differently, so the score never puts
+// one ahead of the other. Each gets its best image recommended.
+func TestOneRecommendationForEachLibc(t *testing.T) {
+	alpine := func(tag string, size float64) model.Image {
+		return small(tag, func(i *model.Image) { i.OS, i.Libc, i.Platforms[0].SizeMB = "alpine", "musl", size })
 	}
-	res := run(t, snap(small("musl", size(17, "musl")), small("b", size(30, "glibc")), small("a", size(25, "glibc"))), model.Request{})
-	got := []string{res.Pick.Image, res.RunnersUp[0].Image, res.RunnersUp[1].Image}
-	if !reflect.DeepEqual(got, []string{"python:a", "python:b", "python:musl"}) {
-		t.Fatalf("order = %v", got)
+	debian := func(tag string, size float64) model.Image {
+		return small(tag, func(i *model.Image) { i.Platforms[0].SizeMB = size })
 	}
-	if want := "Scores within 3 points of the best count as a tie for glibc. That put python:a ahead of python:musl."; res.Tiebreaker != want {
-		t.Errorf("tiebreaker %q", res.Tiebreaker)
+	attacked := func(i model.Image) model.Image {
+		i.Platforms[0].Vulns = []model.Vuln{{ID: "CVE-1", Severity: "LOW"}}
+		return i
 	}
-	// Between two glibc images within 3 points, higher score still wins rather
-	// than a slightly smaller download overriding better security.
-	cleaner := small("cleaner", size(40, "glibc"))
+	scratch := small("scratch", func(i *model.Image) { i.OS, i.Libc, i.Platforms[0].SizeMB = "scratch", "none", 10 })
+	const one = ""
+	for _, c := range []struct {
+		name       string
+		images     []model.Image
+		req        model.Request
+		best, rest []string
+		choose     string
+	}{
+		{"glibc scores far lower", []model.Image{alpine("alpine", 10), debian("slim", 900)}, model.Request{}, []string{"slim", "alpine"}, nil, "Use python:alpine if"},
+		{"musl scores far lower", []model.Image{alpine("alpine", 900), debian("slim", 10)}, model.Request{}, []string{"slim", "alpine"}, nil, "Use python:alpine if"},
+		{"the best of each", []model.Image{alpine("alpine", 20), alpine("alpine-slim", 10), debian("full", 400), debian("slim", 40)}, model.Request{}, []string{"slim", "alpine-slim"}, []string{"alpine", "full"}, "use python:slim, which has glibc"},
+		{"size is no exception", []model.Image{alpine("alpine", 10), debian("slim", 900)}, model.Request{Priority: "size"}, []string{"slim", "alpine"}, nil, "Use python:alpine if"},
+		{"both are always shown", []model.Image{alpine("alpine", 20), debian("full", 400), debian("slim", 40)}, model.Request{MaxCandidates: 1}, []string{"slim", "alpine"}, nil, "Use python:alpine if"},
+		{"max_candidates limits the rest", []model.Image{alpine("alpine", 20), alpine("big", 50), debian("full", 400), debian("slim", 40)}, model.Request{MaxCandidates: 3}, []string{"slim", "alpine"}, []string{"big"}, "Use python:alpine if"},
+		{"only musl", []model.Image{alpine("alpine", 20), alpine("big", 50)}, model.Request{}, []string{"alpine"}, []string{"big"}, one},
+		{"only glibc", []model.Image{debian("full", 400), debian("slim", 40)}, model.Request{}, []string{"slim"}, []string{"full"}, one},
+		{"glibc was asked for", []model.Image{alpine("alpine", 20), debian("slim", 40)}, model.Request{Libc: "glibc"}, []string{"slim"}, nil, one},
+		{"alpine was asked for", []model.Image{alpine("alpine", 20), debian("slim", 40)}, model.Request{OS: "alpine"}, []string{"alpine"}, nil, one},
+		{"no C library at all", []model.Image{alpine("alpine", 20), scratch}, model.Request{}, []string{"scratch"}, []string{"alpine"}, one},
+		{"glibc is attacked", []model.Image{alpine("alpine", 900), attacked(debian("slim", 10))}, model.Request{}, []string{"alpine"}, []string{"slim"}, one},
+		{"musl is attacked", []model.Image{attacked(alpine("alpine", 10)), debian("slim", 900)}, model.Request{}, []string{"slim"}, []string{"alpine"}, one},
+		{"a clean one goes first", []model.Image{alpine("alpine", 20), attacked(debian("slim", 10)), debian("full", 900)}, model.Request{}, []string{"full", "alpine"}, []string{"slim"}, "use python:full, which has glibc"},
+		{"both are attacked", []model.Image{attacked(alpine("alpine", 20)), attacked(debian("slim", 10))}, model.Request{}, []string{"slim", "alpine"}, nil, "Use python:alpine if"},
+	} {
+		s := snap(c.images...)
+		s.KEV = []string{"CVE-1"}
+		res := run(t, s, c.req)
+		best, rest := images(res)
+		if !slices.Equal(best, c.best) || !slices.Equal(rest, c.rest) {
+			t.Errorf("%s: recommended %v, then %v", c.name, best, rest)
+		}
+		if (res.HowToChoose == "") != (c.choose == one) || !strings.Contains(res.HowToChoose, c.choose) {
+			t.Errorf("%s: %q", c.name, res.HowToChoose)
+		}
+		for _, i := range res.Recommendations {
+			if i.DigestByArch["amd64"] != "sha256:amd64" || !strings.HasPrefix(i.Summary, i.Image+" ") && !strings.HasSuffix(i.Summary, "for "+i.Image+" (amd64).") || !strings.HasPrefix(i.Why, i.Image) {
+				t.Errorf("%s: incomplete recommendation %+v", c.name, i)
+			}
+		}
+	}
+}
+
+// Moving a database between C libraries can break its indexes.
+func TestPostgresKeepsItsLibc(t *testing.T) {
+	build := func(family string) model.Snapshot {
+		move := func(i *model.Image) { i.Family, i.Repo = family, family }
+		s := snap(small("a", move), small("b", func(i *model.Image) { move(i); i.OS, i.Libc = "alpine", "musl" }))
+		s.Families[family] = s.Families["python"]
+		return s
+	}
+	for family, want := range map[string]bool{"postgres": true, "redis": false} {
+		if got := run(t, build(family), model.Request{Family: family}).HowToChoose; got == "" || strings.Contains(got, "already has data") != want {
+			t.Errorf("%s: %q", family, got)
+		}
+	}
+}
+
+func TestNextStepsForTwoRecommendations(t *testing.T) {
+	alpine := small("alpine", func(i *model.Image) { i.OS, i.Libc = "alpine", "musl" })
+	full := small("full", func(i *model.Image) { i.Platforms[0].SizeMB = 900 })
+	attacked := func(i model.Image) model.Image {
+		i.Platforms = slices.Clone(i.Platforms)
+		i.Platforms[0].Vulns = []model.Vuln{{ID: "CVE-1", Severity: "LOW"}}
+		return i
+	}
+	const back = "If the build or tests fail on python:alpine because of the image, use python:slim instead."
+	for _, c := range []struct {
+		name   string
+		max    int
+		images []model.Image
+		want   []string
+	}{
+		{"nothing else", 0, []model.Image{alpine, small("slim", nil)}, []string{back}},
+		{"another glibc one", 0, []model.Image{alpine, small("slim", nil), full}, []string{back, "If they fail on python:slim because of the image, try the next one: python:full@sha256:full"}},
+		{"left out of the answer", 1, []model.Image{alpine, small("slim", nil), full}, []string{back, "If they fail on python:slim because of the image, try the next one: python:full@sha256:full (it scored 90.2, and max_candidates left it out of this answer)"}},
+		{"another musl one is no help", 0, []model.Image{alpine, small("slim", nil), small("other", func(i *model.Image) { i.Libc, i.Platforms[0].SizeMB = "musl", 60 })}, []string{back}},
+		{"the other glibc one is attacked", 0, []model.Image{alpine, small("slim", nil), attacked(full)}, []string{back, "If they fail on python:slim because of the image, ask the user what to do. Every other glibc image compared contains a vulnerability that is being used in attacks and has no fix yet."}},
+		{"all are attacked", 0, []model.Image{attacked(alpine), attacked(small("slim", nil))}, []string{"If the build or tests fail because of the image, ask the user what to do. Every other image compared that fits contains a vulnerability that is being used in attacks and has no fix yet."}},
+	} {
+		s := snap(c.images...)
+		s.KEV = []string{"CVE-1"}
+		steps := run(t, s, model.Request{MaxCandidates: c.max}).NextSteps
+		if len(steps) < 3 || !strings.Contains(steps[0], "how_to_choose") || !slices.Equal(steps[2:], c.want) {
+			t.Errorf("%s: %q", c.name, steps)
+		}
+	}
+}
+
+func TestEqualScores(t *testing.T) {
+	size := func(mb float64) func(*model.Image) { return func(i *model.Image) { i.Platforms[0].SizeMB = mb } }
+	// A higher score wins, however small the lead and the other download are.
 	smaller := small("smaller", func(i *model.Image) {
 		i.Platforms[0].SizeMB = 39
 		i.Platforms[0].Vulns = []model.Vuln{{ID: "CVE-1", Severity: "MEDIUM", Fixable: true}}
 	})
-	res = run(t, snap(cleaner, smaller), model.Request{})
-	if res.Pick.Image != "python:cleaner" || res.Tiebreaker != "" {
-		t.Errorf("same-libc higher score: %s %q", res.Pick.Image, res.Tiebreaker)
+	res := run(t, snap(small("cleaner", size(40)), smaller), model.Request{})
+	if got := res.Recommendations[0]; got.Image != "python:cleaner" || strings.Contains(got.Why, "same score") {
+		t.Errorf("higher score: %s %q", got.Image, got.Why)
 	}
-	// The sizes shown are rounded, but exact ones decide exact score ties.
-	res = run(t, snap(small("a", size(40, "glibc")), small("b", size(39.91, "glibc"))), model.Request{})
-	if res.Pick.Image != "python:b" || res.Pick.SizeMB != 40 || res.RunnersUp[0].SizeMB != 40 || strings.Contains(res.Why, "alphabet") {
-		t.Errorf("%s %v %q", res.Pick.Image, res.Pick.SizeMB, res.Why)
+	// The sizes shown are rounded, but exact ones decide between equal scores.
+	res = run(t, snap(small("a", size(40)), small("b", size(39.91))), model.Request{})
+	if got := res.Recommendations[0]; got.SizeMB != 40 || res.RunnersUp[0].SizeMB != 40 || got.Why != "Images with the same score are decided by the smaller download. That put python:b ahead of python:a." {
+		t.Errorf("%v %q", got.SizeMB, got.Why)
 	}
-	res = run(t, snap(small("a", size(40, "glibc")), small("b", size(40, "glibc"))), model.Request{})
-	if res.Pick.Image != "python:a" || !strings.Contains(res.Why, "then the smaller download, then the first name in the alphabet. ") {
-		t.Errorf("%s %q", res.Pick.Image, res.Why)
-	}
-	// Under priority=size, glibc does not override a higher-scoring smaller musl image.
-	res = run(t, snap(small("musl", size(50, "musl")), small("glibc", size(70, "glibc"))), model.Request{Priority: "size"})
-	if res.Pick.Image != "python:musl" || res.Tiebreaker != "" {
-		t.Errorf("size priority: %s %q", res.Pick.Image, res.Tiebreaker)
-	}
-	// Exact score ties under priority=size break by smaller download first, then glibc.
-	res = run(t, snap(small("musl", size(39.91, "musl")), small("glibc", size(40, "glibc"))), model.Request{Priority: "size"})
-	if res.Pick.Image != "python:musl" || !strings.Contains(res.Tiebreaker, "the smaller download, then glibc") {
-		t.Errorf("size exact tie: %s %q", res.Pick.Image, res.Tiebreaker)
-	}
-	// A clear winner needs no explanation.
-	res = run(t, snap(small("big", size(900, "glibc")), small("little", size(17, "musl"))), model.Request{})
-	if res.Pick.Image != "python:little" || res.Tiebreaker != "" {
-		t.Errorf("%s %q", res.Pick.Image, res.Tiebreaker)
-	}
-	// When glibc beats both a higher-scoring musl image and an exact-score smaller
-	// musl image, the tiebreaker must credit glibc, not "the smaller download".
-	muslHigh := small("musl-high", size(10, "musl"))    // 100.0
-	glibcPick := small("glibc-pick", size(19, "glibc")) // 98.6
-	muslExact := small("musl-exact", func(i *model.Image) {
-		i.Libc = "musl"
-		i.Platforms[0].SizeMB = 10
-		i.Platforms[0].Vulns = []model.Vuln{{ID: "CVE-1", Severity: "MEDIUM", Fixable: true}, {ID: "CVE-2", Severity: "LOW", Fixable: true}} // 98.6
-	})
-	res = run(t, snap(muslHigh, glibcPick, muslExact), model.Request{})
-	if res.Pick.Image != "python:glibc-pick" || len(res.RunnersUp) != 2 || res.RunnersUp[0].Image != "python:musl-high" || res.RunnersUp[1].Image != "python:musl-exact" || res.Pick.Score != res.RunnersUp[1].Score || res.Pick.SizeMB <= res.RunnersUp[1].SizeMB {
-		t.Fatalf("fixture: pick=%+v runners=%+v", res.Pick, res.RunnersUp)
-	}
-	if want := "Scores within 3 points of the best count as a tie for glibc. That put python:glibc-pick ahead of python:musl-exact, python:musl-high."; res.Tiebreaker != want {
-		t.Errorf("wrongly credited smaller download when glibc decided exact tie: got %q, want %q", res.Tiebreaker, want)
-	}
-	// When another glibc image shares the exact score, both glibc and smaller download apply.
-	glibcSameScore := small("glibc-bigger", size(19.01, "glibc")) // rounds to same score 98.6, slightly larger download
-	res = run(t, snap(muslHigh, glibcPick, glibcSameScore), model.Request{})
-	if res.Pick.Image != "python:glibc-pick" || !strings.Contains(res.Tiebreaker, "decided by glibc, then the smaller download") {
-		t.Errorf("exact glibc tie with higher musl: pick=%s tiebreaker=%q", res.Pick.Image, res.Tiebreaker)
+	res = run(t, snap(small("a", size(40)), small("b", size(40))), model.Request{})
+	if got := res.Recommendations[0]; got.Image != "python:a" || !strings.Contains(got.Why, "the smaller download, then the first name in the alphabet. ") {
+		t.Errorf("%s %q", got.Image, got.Why)
 	}
 }
 
@@ -261,7 +333,7 @@ func TestSummary(t *testing.T) {
 	with := func(v []model.Vuln, kev []string) string {
 		s := snap(small("x", func(i *model.Image) { i.Platforms[0].Vulns = v }))
 		s.KEV = kev
-		return run(t, s, model.Request{}).Summary
+		return run(t, s, model.Request{}).Recommendations[0].Summary
 	}
 	counts := "python:x (amd64) has 2 known vulnerabilities. 1 can be fixed by an update, including 1 critical or high."
 	for got, want := range map[string]string{
@@ -280,8 +352,8 @@ func TestSummary(t *testing.T) {
 func TestWhy(t *testing.T) {
 	check := func(res model.Result, want string) {
 		t.Helper()
-		if res.Why != want {
-			t.Errorf("got  %q\nwant %q", res.Why, want)
+		if res.Recommendations[0].Why != want {
+			t.Errorf("got  %q\nwant %q", res.Recommendations[0].Why, want)
 		}
 	}
 	s := load(t)
@@ -290,28 +362,22 @@ func TestWhy(t *testing.T) {
 	// Images left out of the answer were still compared.
 	check(run(t, s, model.Request{Libc: "glibc", MaxCandidates: 1}), clear)
 
-	// 3.13-slim outscores 3.13-alpine directly on vulnerabilities (no tiebreaker needed).
+	// With two recommendations, each is explained by the images it was ranked with.
 	worked := run(t, s, model.Request{})
-	if worked.Tiebreaker != "" {
-		t.Fatalf("unexpected tiebreaker: %q", worked.Tiebreaker)
+	check(worked, "python:3.13-slim is the only glibc image compared that fits the request and has no vulnerability that is being used in attacks.")
+	if got := worked.Recommendations[1].Why; got != "python:3.13-alpine is the only musl image compared that fits the request." {
+		t.Errorf("got %q", got)
 	}
-	check(worked, "python:3.13-slim scored 2.9 points more than the runner-up, python:3.13-alpine, mainly because its vulnerabilities cost it fewer points.")
 
 	a := small("a", nil)
 	big := small("big", func(i *model.Image) { i.Platforms[0].SizeMB = 500 })
 	musl := small("musl", func(i *model.Image) { i.Libc = "musl" })
-	muslSmall := small("musl", func(i *model.Image) { i.Libc, i.Platforms[0].SizeMB = "musl", 17 })
-	tied := run(t, snap(a, muslSmall), model.Request{})
-	if tied.Tiebreaker == "" {
-		t.Fatal("no tie")
-	}
-	check(tied, tied.Tiebreaker)
 	check(run(t, snap(a), model.Request{}), "python:a is the only image compared that fits the request.")
 	check(run(t, snap(a, musl), model.Request{Libc: "glibc"}), "python:a is the only image left. The other one was rejected for the reason below.")
 	check(run(t, snap(a, musl, big), model.Request{Libc: "glibc", MaxSizeMB: 100}), "python:a is the only image left. The other 2 were rejected for the reasons below.")
 
 	// The runner-up is the one the ranking put second, not an attacked image with
-	// a better score, nor one with a better score that lost a tie.
+	// a better score, nor one with another C library.
 	old := small("old", func(i *model.Image) { i.Platforms[0].SizeMB, i.Platforms[0].Created = 1000, "2026-08-01" })
 	alpine := small("alpine", func(i *model.Image) {
 		i.Libc, i.Platforms[0].SizeMB, i.Platforms[0].Created = "musl", 800, "2026-08-01"
@@ -322,7 +388,7 @@ func TestWhy(t *testing.T) {
 	s = snap(a, old, alpine, flagged)
 	s.KEV = []string{"CVE-1"}
 	res := run(t, s, model.Request{})
-	if res.RunnersUp[0].Image != "python:old" || res.RunnersUp[1].Image != "python:alpine" || res.RunnersUp[1].Score <= res.RunnersUp[0].Score || res.OtherCompared[0].Score <= res.RunnersUp[1].Score {
+	if best, rest := images(res); !slices.Equal(best, []string{"a", "alpine"}) || !slices.Equal(rest, []string{"old", "flagged"}) || res.RunnersUp[1].Score <= res.RunnersUp[0].Score {
 		t.Fatalf("%+v", res)
 	}
 	check(res, "python:a scored 17.0 points more than the runner-up, python:old, mainly because it was rebuilt more recently.")
@@ -333,8 +399,8 @@ func TestScoreUsesWorstPlatform(t *testing.T) {
 		i.Platforms = append(i.Platforms, model.Platform{Arch: "arm64", Digest: "sha256:arm64", SizeMB: 40, Created: "2026-12-20",
 			Vulns: []model.Vuln{{ID: "CVE-1", Severity: "CRITICAL", Fixable: true}}})
 	})
-	one := run(t, snap(i), model.Request{}).Pick
-	both := run(t, snap(i), model.Request{Arch: []string{"amd64", "arm64"}}).Pick
+	one := run(t, snap(i), model.Request{}).Recommendations[0]
+	both := run(t, snap(i), model.Request{Arch: []string{"amd64", "arm64"}}).Recommendations[0]
 	if both.Breakdown.Security >= one.Breakdown.Security || both.Vulns.Total != 1 {
 		t.Fatalf("one %+v both %+v", one, both)
 	}
@@ -365,7 +431,7 @@ func TestUnknownFamilyListsSupported(t *testing.T) {
 
 func TestMaxCandidatesKeepsBest(t *testing.T) {
 	res := run(t, load(t), model.Request{MaxCandidates: 1})
-	if res.Pick.Image != "python:3.13-slim" || len(res.RunnersUp) != 0 {
+	if best, rest := images(res); !slices.Equal(best, []string{"3.13-slim", "3.13-alpine"}) || len(rest) != 0 {
 		t.Fatalf("%+v", res)
 	}
 }
@@ -384,7 +450,7 @@ func TestNoSupportDate(t *testing.T) {
 	s := snap(small("x", nil))
 	s.Families["python"] = model.Family{Cycles: []model.Cycle{{Name: "3.13"}}}
 	res := run(t, s, model.Request{})
-	if res.Pick == nil || res.Pick.Breakdown.Support != 0 || !strings.Contains(strings.Join(res.Warnings, " "), "No support end date") {
+	if len(res.Recommendations) == 0 || res.Recommendations[0].Breakdown.Support != 0 || !strings.Contains(strings.Join(res.Warnings, " "), "No support end date") {
 		t.Fatalf("%+v", res)
 	}
 	s.Families["python"] = model.Family{Cycles: []model.Cycle{{Name: "3.13", Ended: true}}}
@@ -396,7 +462,7 @@ func TestNoSupportDate(t *testing.T) {
 func TestDeprecatedFamily(t *testing.T) {
 	s := snap()
 	s.Families["python"] = model.Family{Deprecated: true, Alternatives: []string{"pypy"}}
-	if res := run(t, s, model.Request{}); res.Pick != nil || !strings.Contains(res.Message, "deprecated") || !strings.Contains(res.Message, "pypy") {
+	if res := run(t, s, model.Request{}); len(res.Recommendations) > 0 || !strings.Contains(res.Message, "deprecated") || !strings.Contains(res.Message, "pypy") {
 		t.Fatalf("%+v", res)
 	}
 }
@@ -405,7 +471,7 @@ func TestUnscannableIsNeverClean(t *testing.T) {
 	s := snap()
 	s.Unsupported = []model.Unsupported{{Family: "python", Image: "python:x", Reason: "no packages"}}
 	res := run(t, s, model.Request{})
-	if res.Pick != nil || rejected(res, "python:x") != "cannot-check" || !strings.Contains(res.Message, "no packages") {
+	if len(res.Recommendations) > 0 || rejected(res, "python:x") != "cannot-check" || !strings.Contains(res.Message, "no packages") {
 		t.Fatalf("%+v", res)
 	}
 }
@@ -413,7 +479,7 @@ func TestUnscannableIsNeverClean(t *testing.T) {
 func TestOtherVariantsAndUnscannedVersions(t *testing.T) {
 	s := snap(small("3.13", nil), small("3.13-fpm", func(i *model.Image) { i.Variant = "fpm" }))
 	s.Families["python"] = model.Family{Cycles: append([]model.Cycle{{Name: "3.12", EOL: "2028-10-31"}}, s.Families["python"].Cycles...)}
-	if res := run(t, s, model.Request{Version: "3.13"}); res.Pick.Image != "python:3.13" || !reflect.DeepEqual(res.OtherVariants, []string{"fpm"}) {
+	if res := run(t, s, model.Request{Version: "3.13"}); res.Recommendations[0].Image != "python:3.13" || !reflect.DeepEqual(res.OtherVariants, []string{"fpm"}) {
 		t.Fatalf("%+v", res)
 	}
 	if m := run(t, s, model.Request{Version: "3.12"}).Message; !strings.Contains(m, "publishes no image") || !strings.Contains(m, "3.13") {
@@ -435,7 +501,7 @@ func TestMissingVariantIsNamed(t *testing.T) {
 	} {
 		res := run(t, s, model.Request{Version: "3.13", Variant: variant})
 		for _, w := range want {
-			if res.Pick != nil || !strings.Contains(res.Message, w) {
+			if len(res.Recommendations) > 0 || !strings.Contains(res.Message, w) {
 				t.Errorf("%s: %q lacks %q", variant, res.Message, w)
 			}
 		}
@@ -449,10 +515,10 @@ func TestMissingVariantIsNamed(t *testing.T) {
 func TestUnversionedImages(t *testing.T) {
 	s := snap(small("latest", func(i *model.Image) { i.Version = "" }))
 	s.Families["python"] = model.Family{}
-	if res := run(t, s, model.Request{}); res.Pick == nil {
+	if res := run(t, s, model.Request{}); len(res.Recommendations) == 0 {
 		t.Fatalf("%+v", res)
 	}
-	if res := run(t, s, model.Request{Version: "3"}); res.Pick != nil {
+	if res := run(t, s, model.Request{Version: "3"}); len(res.Recommendations) > 0 {
 		t.Fatalf("%+v", res)
 	}
 }
@@ -460,14 +526,14 @@ func TestUnversionedImages(t *testing.T) {
 func TestDefaultVersionIsOneThatWasScanned(t *testing.T) {
 	s := snap(small("3.13", nil))
 	s.Families["python"] = model.Family{Cycles: append([]model.Cycle{{Name: "4.0", EOL: "2035-01-01"}}, s.Families["python"].Cycles...)}
-	if res := run(t, s, model.Request{}); res.Pick == nil || res.Pick.Image != "python:3.13" {
+	if res := run(t, s, model.Request{}); len(res.Recommendations) == 0 || res.Recommendations[0].Image != "python:3.13" {
 		t.Fatalf("%+v", res)
 	}
 }
 
 func TestImageThatWasNotLookedUpIsNeverScored(t *testing.T) {
 	s := snap(small("x", func(i *model.Image) { i.Platforms[0].Digest = "" }))
-	if res := run(t, s, model.Request{}); res.Pick != nil || rejected(res, "python:x") != "cannot-check" {
+	if res := run(t, s, model.Request{}); len(res.Recommendations) > 0 || rejected(res, "python:x") != "cannot-check" {
 		t.Fatalf("%+v", res)
 	}
 }
@@ -496,7 +562,7 @@ func TestUnfixedVulnerabilitiesAcrossDistributions(t *testing.T) {
 	alpine := small("3.13-alpine", func(i *model.Image) { i.OS, i.Libc = "alpine", "musl" })
 	security := func(s model.Snapshot) float64 {
 		res := run(t, s, model.Request{})
-		for _, i := range append([]model.Scored{*res.Pick}, res.RunnersUp...) {
+		for _, i := range shown(res) {
 			if i.Image == "python:3.13-slim" {
 				if i.Vulns.Total != 2 {
 					t.Errorf("the vulnerabilities are not shown: %+v", i.Vulns)
@@ -536,11 +602,11 @@ func TestJavaUpdateIsNeverWidened(t *testing.T) {
 	java := small("8-jdk", func(i *model.Image) { i.Family, i.Repo, i.Version = "eclipse-temurin", "eclipse-temurin", "8" })
 	s := snap(java)
 	s.Families["eclipse-temurin"] = model.Family{Repo: "eclipse-temurin", Cycles: []model.Cycle{{Name: "8", EOL: "2030-11-30"}}}
-	if res := run(t, s, model.Request{Family: "java", Version: "1.8"}); res.Pick == nil {
+	if res := run(t, s, model.Request{Family: "java", Version: "1.8"}); len(res.Recommendations) == 0 {
 		t.Errorf("%+v", res)
 	}
 	res := run(t, s, model.Request{Family: "java", Version: "1.8.0_392"})
-	if res.Pick != nil || !strings.Contains(res.Message, "do not confirm that they hold 8.0.392. Ask for version 8 ") {
+	if len(res.Recommendations) > 0 || !strings.Contains(res.Message, "do not confirm that they hold 8.0.392. Ask for version 8 ") {
 		t.Errorf("%+v", res)
 	}
 	// Docker's names can confirm it, and then that exact tag is used.
@@ -576,11 +642,11 @@ func TestSizeLimitIsExact(t *testing.T) {
 			i.Platforms = append(i.Platforms, model.Platform{Arch: "arm64", Digest: "sha256:arm64", SizeMB: size, Created: "2026-12-20"})
 		})), model.Request{Arch: []string{"amd64", "arm64"}, MaxSizeMB: limit})
 	}
-	if res := try(size); res.Pick == nil || res.Pick.SizeMB != 40.1 {
+	if res := try(size); len(res.Recommendations) == 0 || res.Recommendations[0].SizeMB != 40.1 {
 		t.Errorf("at the limit: %+v", res)
 	}
 	// One byte over, on one processor type. The size shown is over the limit too.
-	if res := try(size - 1e-6); res.Pick != nil || res.Rejected[0].Reason != "is 40.1 MB on arm64" {
+	if res := try(size - 1e-6); len(res.Recommendations) > 0 || res.Rejected[0].Reason != "is 40.1 MB on arm64" {
 		t.Errorf("over the limit: %+v", res)
 	}
 	if got := shownMB(1.1); got != 1.1 {
@@ -593,36 +659,52 @@ func TestPickNamesTheBuildsThatWereChecked(t *testing.T) {
 	x := small("x", func(i *model.Image) { i.Platforms = append(i.Platforms, arm) })
 	y := small("y", func(i *model.Image) { i.Platforms = append(i.Platforms, arm) })
 	res := run(t, snap(x, y), model.Request{Arch: []string{"arm64"}})
-	if !reflect.DeepEqual(res.Pick.DigestByArch, map[string]string{"arm64": "sha256:arm64"}) || res.RunnersUp[0].DigestByArch != nil {
+	if !reflect.DeepEqual(res.Recommendations[0].DigestByArch, map[string]string{"arm64": "sha256:arm64"}) || res.RunnersUp[0].DigestByArch != nil {
 		t.Errorf("%+v", res)
 	}
 }
 
-// The advice for a build that fails on musl never names an image that is being
-// attacked, and never one that is not there.
+// With no glibc image to recommend, the answer says how to get one.
 func TestMuslAdvice(t *testing.T) {
-	const musl, again = "The pick uses musl, not glibc.", "ask again with libc set to glibc."
-	pick := small("alpine", func(i *model.Image) { i.Libc = "musl" })
-	slow := func(i *model.Image) { i.Platforms[0].SizeMB = 1000 }
-	other := small("other", func(i *model.Image) { i.Libc, i.Platforms[0].SizeMB = "musl", 60 })
-	flagged := small("flagged", func(i *model.Image) { slow(i); i.Platforms[0].Vulns = []model.Vuln{{ID: "CVE-1", Severity: "LOW"}} })
+	const want = "python:alpine uses musl, not glibc. Some prebuilt packages do not support musl; if the build fails because of that, ask again with libc set to glibc."
+	alpine := small("alpine", func(i *model.Image) { i.Libc = "musl" })
+	flagged := small("flagged", func(i *model.Image) { i.Platforms[0].Vulns = []model.Vuln{{ID: "CVE-1", Severity: "LOW"}} })
 	for _, c := range []struct {
 		name   string
-		max    int
+		libc   string
 		images []model.Image
-		want   string
+		want   bool
 	}{
-		{"nothing else", 0, []model.Image{pick}, again},
-		{"only an attacked one", 0, []model.Image{pick, flagged}, again},
-		{"another musl one first", 0, []model.Image{pick, other, flagged, small("slim", slow)}, "use python:slim@sha256:slim, which uses glibc."},
-		{"left out of the answer", 1, []model.Image{pick, small("slim", slow)}, "use python:slim@sha256:slim, which uses glibc."},
+		{"nothing else", "", []model.Image{alpine}, true},
+		{"only an attacked one", "", []model.Image{alpine, flagged}, true},
+		{"glibc is recommended too", "", []model.Image{alpine, small("slim", nil)}, false},
+		{"musl was asked for", "musl", []model.Image{alpine, small("slim", nil)}, false},
 	} {
 		s := snap(c.images...)
 		s.KEV = []string{"CVE-1"}
-		res := run(t, s, model.Request{MaxCandidates: c.max})
-		n := slices.IndexFunc(res.Warnings, func(w string) bool { return strings.HasPrefix(w, musl) })
-		if res.Pick.Image != "python:alpine" || n < 0 || !strings.HasSuffix(res.Warnings[n], c.want) {
-			t.Errorf("%s: %s %q", c.name, res.Pick.Image, res.Warnings)
+		if res := run(t, s, model.Request{Libc: c.libc}); slices.Contains(res.Warnings, want) != c.want {
+			t.Errorf("%s: %q", c.name, res.Warnings)
+		}
+	}
+}
+
+// Alpine's totals look better than they are, whether or not there is a choice.
+func TestAlpineTotalsAreExplained(t *testing.T) {
+	alpine := small("alpine", func(i *model.Image) { i.OS, i.OSVersion, i.Libc = "alpine", "3.25", "musl" })
+	ubuntu := small("ubuntu", func(i *model.Image) { i.OS = "ubuntu" })
+	const listed, mixed = "so python:alpine can have more than are shown", "not directly comparable"
+	for _, c := range []struct {
+		images []model.Image
+		want   string
+	}{
+		{[]model.Image{alpine}, listed},
+		{[]model.Image{alpine, small("slim", nil)}, listed},
+		{[]model.Image{ubuntu, small("slim", nil)}, mixed},
+		{[]model.Image{small("slim", nil)}, ""},
+	} {
+		got := strings.Join(run(t, snap(c.images...), model.Request{}).Warnings, " ")
+		if !strings.Contains(got, c.want) || strings.Contains(got, listed) != (c.want == listed) || strings.Contains(got, mixed) != (c.want == mixed) {
+			t.Errorf("want %q, got %q", c.want, got)
 		}
 	}
 }
@@ -646,18 +728,18 @@ func TestSplitVersion(t *testing.T) {
 func TestExactVersion(t *testing.T) {
 	patch := func(p string) model.Snapshot { return snap(small("3.13", func(i *model.Image) { i.Patch = p })) }
 	res := run(t, patch("3.13.9"), model.Request{Version: "3.13.2"})
-	if res.Pick != nil || !strings.Contains(res.Message, "hold 3.13.9, not 3.13.2") || !strings.Contains(res.Message, "Ask for version 3.13 ") {
+	if len(res.Recommendations) > 0 || !strings.Contains(res.Message, "hold 3.13.9, not 3.13.2") || !strings.Contains(res.Message, "Ask for version 3.13 ") {
 		t.Fatalf("%+v", res)
 	}
 	for _, v := range []string{"3", "3.13", "3.13.9"} {
-		if res := run(t, patch("3.13.9"), model.Request{Version: v}); res.Pick == nil || res.Pick.Version != "3.13.9" || len(res.Warnings) != 0 {
+		if res := run(t, patch("3.13.9"), model.Request{Version: v}); len(res.Recommendations) == 0 || res.Recommendations[0].Version != "3.13.9" || len(res.Warnings) != 0 {
 			t.Errorf("%s: %+v", v, res)
 		}
 	}
 	// Some images do not say which patch they hold, or not exactly enough.
 	for p, v := range map[string]string{"": "3.13.2", "3.13.2": "3.13.2.1"} {
 		res := run(t, patch(p), model.Request{Version: v})
-		if res.Pick != nil || rejected(res, "python:3.13") != "cannot-check" || !strings.Contains(res.Message, "do not confirm that they hold "+v+". Ask for version 3.13 ") {
+		if len(res.Recommendations) > 0 || rejected(res, "python:3.13") != "cannot-check" || !strings.Contains(res.Message, "do not confirm that they hold "+v+". Ask for version 3.13 ") {
 			t.Errorf("%q: %+v", p, res)
 		}
 	}
@@ -672,7 +754,7 @@ func TestExploitedOnEitherPlatformIsShown(t *testing.T) {
 	s := snap(i)
 	s.KEV = []string{"CVE-1", "CVE-2"}
 	res := run(t, s, model.Request{Arch: []string{"amd64", "arm64"}})
-	if got := res.Pick.Vulns; !reflect.DeepEqual(got.KnownExploited, []string{"CVE-1", "CVE-2"}) || got.Total != 3 || res.Pick.ScoredArch != "arm64" {
+	if got := res.Recommendations[0].Vulns; !reflect.DeepEqual(got.KnownExploited, []string{"CVE-1", "CVE-2"}) || got.Total != 3 || res.Recommendations[0].ScoredArch != "arm64" {
 		t.Fatalf("%+v", got)
 	}
 }
@@ -686,19 +768,19 @@ func TestEveryPlatformIsCounted(t *testing.T) {
 			i.Platforms[0].Vulns = append(i.Platforms[0].Vulns, both)
 			i.Platforms[1].Vulns = append(i.Platforms[1].Vulns, both)
 		})), model.Request{Arch: []string{"arm64", "amd64"}})
-		v := res.Pick.Vulns
-		if v.VulnCount != (model.VulnCount{Total: 2, Fixable: 1, UnfixedCritHigh: 1}) {
+		v := res.Recommendations[0].Vulns
+		if v.VulnCount != (model.VulnCount{Total: 2, Fixable: 1, Unfixed: 1, UnfixedCritHigh: 1}) {
 			t.Errorf("%d: %+v", odd, v)
 		}
-		if a, b := v.ByArch["amd64"].Total, v.ByArch["arm64"].Total; a+b != 3 || (a == 2) != (odd == 0) || res.Pick.ScoredArch != "" {
+		if a, b := v.ByArch["amd64"].Total, v.ByArch["arm64"].Total; a+b != 3 || (a == 2) != (odd == 0) || res.Recommendations[0].ScoredArch != "" {
 			t.Errorf("%d: %+v", odd, v)
 		}
-		if !strings.Contains(res.Summary, "has 2 known vulnerabilities. 1 can be fixed by an update, including 0 critical or high. 1 critical or high have no fix yet.") {
-			t.Errorf("%d: %s", odd, res.Summary)
+		if !strings.Contains(res.Recommendations[0].Summary, "has 2 known vulnerabilities. 1 can be fixed by an update, including 0 critical or high. 1 critical or high have no fix yet.") {
+			t.Errorf("%d: %s", odd, res.Recommendations[0].Summary)
 		}
 	}
 	// With one processor type there is nothing to tell apart.
-	if v := run(t, snap(small("x", nil)), model.Request{}).Pick; v.Vulns.ByArch != nil || v.ScoreByArch != nil || v.ScoredArch != "" {
+	if v := run(t, snap(small("x", nil)), model.Request{}).Recommendations[0]; v.Vulns.ByArch != nil || v.ScoreByArch != nil || v.ScoredArch != "" {
 		t.Errorf("%+v", v)
 	}
 }
@@ -727,11 +809,11 @@ func TestFixInOneBuildDoesNotHideAnother(t *testing.T) {
 			i.Platforms[0].Vulns = []model.Vuln{c.amd}
 			i.Platforms = append(i.Platforms, model.Platform{Arch: "arm64", Digest: "sha256:arm64", SizeMB: 40, Created: "2026-12-20", Vulns: []model.Vuln{c.arm}})
 		})), model.Request{Arch: []string{"amd64", "arm64"}})
-		if v := res.Pick.Vulns; v.VulnCount != c.want || v.PartlyFixable != c.partly {
+		if v := res.Recommendations[0].Vulns; v.VulnCount != c.want || v.PartlyFixable != c.partly {
 			t.Errorf("%s: %+v", c.name, v)
 		}
-		if !strings.Contains(res.Summary, c.inSummary) || c.notSummary != "" && strings.Contains(res.Summary, c.notSummary) {
-			t.Errorf("%s: %s", c.name, res.Summary)
+		if !strings.Contains(res.Recommendations[0].Summary, c.inSummary) || c.notSummary != "" && strings.Contains(res.Recommendations[0].Summary, c.notSummary) {
+			t.Errorf("%s: %s", c.name, res.Recommendations[0].Summary)
 		}
 	}
 }
@@ -747,7 +829,7 @@ func TestScoreIsThatOfTheWorstBuild(t *testing.T) {
 	}
 	s := snap(build("a", 10, 1000, "2026-12-20", nil), build("b", 100, 100, "2026-12-20", bad))
 	res := run(t, s, model.Request{Arch: []string{"amd64", "arm64"}})
-	p := res.Pick
+	p := res.Recommendations[0]
 	if p.Image != "python:a" || p.ScoredArch != "arm64" || p.Score != p.ScoreByArch["arm64"] || p.ScoreByArch["amd64"] <= p.Score {
 		t.Fatalf("%+v", p)
 	}
@@ -756,7 +838,7 @@ func TestScoreIsThatOfTheWorstBuild(t *testing.T) {
 		t.Errorf("%+v", p)
 	}
 	for _, a := range []string{"amd64", "arm64"} {
-		if alone := run(t, s, model.Request{Arch: []string{a}}).Pick; alone.Image != "python:a" || alone.Score != p.ScoreByArch[a] {
+		if alone := run(t, s, model.Request{Arch: []string{a}}).Recommendations[0]; alone.Image != "python:a" || alone.Score != p.ScoreByArch[a] {
 			t.Errorf("%s alone: %+v", a, alone)
 		}
 	}
@@ -767,7 +849,7 @@ func TestFixInOnePackageDoesNotHideAnother(t *testing.T) {
 	s := snap(small("x", func(i *model.Image) {
 		i.Platforms[0].Vulns = []model.Vuln{{ID: "CVE-1", Severity: "LOW", Fixable: true}, {ID: "CVE-1", Severity: "CRITICAL"}}
 	}))
-	v := run(t, s, model.Request{}).Pick.Vulns
+	v := run(t, s, model.Request{}).Recommendations[0].Vulns
 	if v.VulnCount != (model.VulnCount{Total: 1, Fixable: 1, UnfixedCritHigh: 1}) || v.PartlyFixable != 1 {
 		t.Errorf("%+v", v)
 	}
@@ -782,7 +864,7 @@ func TestUnknownBuildDateIsShownAsUnknown(t *testing.T) {
 		p := run(t, snap(small("x", func(i *model.Image) {
 			i.Platforms = append(i.Platforms, model.Platform{Arch: "arm64", Digest: "sha256:arm64", SizeMB: 40, Created: "2026-12-20"})
 			i.Platforms[n].Created = ""
-		})), model.Request{Arch: []string{"amd64", "arm64"}}).Pick
+		})), model.Request{Arch: []string{"amd64", "arm64"}}).Recommendations[0]
 		if p.Rebuilt != "" || p.Breakdown.Rebuild != 0 {
 			t.Errorf("%d: %q %v", n, p.Rebuilt, p.Breakdown.Rebuild)
 		}
@@ -802,16 +884,16 @@ func TestCleanImageGoesAheadOfAnAttackedOne(t *testing.T) {
 	}
 	for _, p := range []string{"security", "balanced", "size"} {
 		res := try(p, flagged, worse)
-		if res.Pick.Image != "python:worse" || res.RunnersUp[0].Image != "python:flagged" || res.Pick.Score >= res.RunnersUp[0].Score {
+		if res.Recommendations[0].Image != "python:worse" || res.RunnersUp[0].Image != "python:flagged" || res.Recommendations[0].Score >= res.RunnersUp[0].Score {
 			t.Fatalf("%s: %+v", p, res)
 		}
-		if !strings.Contains(res.Why, "goes ahead of python:flagged (") || res.Tiebreaker != "" {
-			t.Errorf("%s: %s", p, res.Why)
+		if !strings.Contains(res.Recommendations[0].Why, "goes ahead of python:flagged (") {
+			t.Errorf("%s: %s", p, res.Recommendations[0].Why)
 		}
 	}
 	// A clean image that is far better won on its score.
-	if res := try("security", flagged, small("better", func(i *model.Image) { i.Platforms[0].SizeMB = 10 })); res.Pick.Image != "python:better" || !strings.HasSuffix(res.Why, "has no vulnerability that is being used in attacks.") {
-		t.Error(res.Why)
+	if res := try("security", flagged, small("better", func(i *model.Image) { i.Platforms[0].SizeMB = 10 })); res.Recommendations[0].Image != "python:better" || !strings.HasSuffix(res.Recommendations[0].Why, "has no vulnerability that is being used in attacks.") {
+		t.Error(res.Recommendations[0].Why)
 	}
 	// A clean glibc image beating an attacked glibc image by < 3 points still won
 	// on score alone and must not credit the attacked-comes-last rule.
@@ -823,29 +905,16 @@ func TestCleanImageGoesAheadOfAnAttackedOne(t *testing.T) {
 		i.Platforms[0].SizeMB = 40 // size=7.0, security=42.9 (penalty=20) -> 79.8
 		i.Platforms[0].Vulns = []model.Vuln{{ID: "CVE-1", Severity: "LOW"}}
 	})
-	if res := try("security", cleanClose, attackedLower); res.Pick.Image != "python:clean-close" || res.Pick.Score <= res.RunnersUp[0].Score || res.Pick.Score-res.RunnersUp[0].Score >= 3 || strings.Contains(res.Why, "goes ahead of") {
-		t.Errorf("clean beat lower attacked on score alone: pick=%+v runner=%+v why=%q", res.Pick, res.RunnersUp[0], res.Why)
+	if res := try("security", cleanClose, attackedLower); res.Recommendations[0].Image != "python:clean-close" || res.Recommendations[0].Score <= res.RunnersUp[0].Score || res.Recommendations[0].Score-res.RunnersUp[0].Score >= 3 || strings.Contains(res.Recommendations[0].Why, "goes ahead of") {
+		t.Errorf("clean beat lower attacked on score alone: pick=%+v runner=%+v why=%q", res.Recommendations[0], res.RunnersUp[0], res.Recommendations[0].Why)
 	}
-	// A clean musl image ahead of an attacked glibc image by < 3 points DOES need
-	// the KEV rule under security (glibc tiebreaker would otherwise flip it),
-	// but NOT under size (no glibc tiebreaker).
-	cleanMusl := small("clean-musl", func(i *model.Image) {
-		i.Libc = "musl"
-		i.Platforms[0].SizeMB = 50
-		i.Platforms[0].Vulns = []model.Vuln{{ID: "CVE-2", Severity: "MEDIUM", Fixable: true}, {ID: "CVE-3", Severity: "CRITICAL", Fixable: true}, {ID: "CVE-4", Severity: "CRITICAL", Fixable: true}}
-	})
-	if res := try("security", cleanMusl, attackedLower); res.Pick.Image != "python:clean-musl" || !strings.Contains(res.Why, "goes ahead of python:attacked-lower") {
-		t.Errorf("clean musl vs close attacked glibc (security): pick=%s why=%q", res.Pick.Image, res.Why)
-	}
-	attackedSmaller := small("attacked-smaller", func(i *model.Image) {
-		i.Platforms[0].SizeMB = 50
-		i.Platforms[0].Vulns = []model.Vuln{{ID: "CVE-1", Severity: "LOW"}}
-	})
-	if res := try("size", cleanMusl, attackedSmaller); res.Pick.Image != "python:clean-musl" || res.Pick.Score <= res.RunnersUp[0].Score || strings.Contains(res.Why, "goes ahead of") {
-		t.Errorf("clean musl vs lower attacked glibc (size): pick=%+v runner=%+v why=%q", res.Pick, res.RunnersUp[0], res.Why)
+	// The same goes for a clean musl image and an attacked glibc one.
+	cleanMusl := small("clean-musl", func(i *model.Image) { i.Libc = "musl"; i.Platforms[0].SizeMB = 900 })
+	if res := try("security", cleanMusl, flagged); len(res.Recommendations) != 1 || res.Recommendations[0].Image != "python:clean-musl" || strings.Contains(res.Recommendations[0].Why, "goes ahead of") {
+		t.Errorf("clean musl vs attacked glibc: %+v", res)
 	}
 	// With nothing else to choose from, it is picked with a warning.
-	if res := try("security", flagged); res.Pick.Image != "python:flagged" || !strings.Contains(strings.Join(res.Warnings, " "), "The pick contains a known-exploited vulnerability") {
+	if res := try("security", flagged); res.Recommendations[0].Image != "python:flagged" || !strings.Contains(strings.Join(res.Warnings, " "), "python:flagged is recommended only because nothing better fits. It contains a known-exploited vulnerability") {
 		t.Errorf("%+v", res)
 	}
 }
@@ -860,8 +929,8 @@ func TestFallbackIsNotUsedInAttacks(t *testing.T) {
 		s := snap(images...)
 		s.KEV = []string{"CVE-1"}
 		res := run(t, s, model.Request{})
-		if res.Pick.Image != "python:pick" {
-			t.Fatalf("%+v", res.Pick)
+		if res.Recommendations[0].Image != "python:pick" {
+			t.Fatalf("%+v", res.Recommendations[0])
 		}
 		return res, strings.Join(res.NextSteps, " ")
 	}
@@ -926,11 +995,11 @@ func TestPackageCountScore(t *testing.T) {
 	lean := small("lean", func(i *model.Image) { i.Platforms[0].PackageCount = 75 })
 	bloated := small("bloated", func(i *model.Image) { i.Platforms[0].PackageCount = 750 })
 	res := run(t, snap(lean, bloated), model.Request{})
-	if res.Pick.Image != "python:lean" || res.Pick.Breakdown.Packages != 5 || res.RunnersUp[0].Breakdown.Packages != 0 {
-		t.Fatalf("pick %+v runner %+v", res.Pick, res.RunnersUp[0])
+	if res.Recommendations[0].Image != "python:lean" || res.Recommendations[0].Breakdown.Packages != 5 || res.RunnersUp[0].Breakdown.Packages != 0 {
+		t.Fatalf("pick %+v runner %+v", res.Recommendations[0], res.RunnersUp[0])
 	}
-	if !strings.Contains(res.Why, "it has fewer installed packages") {
-		t.Errorf("why = %q", res.Why)
+	if !strings.Contains(res.Recommendations[0].Why, "it has fewer installed packages") {
+		t.Errorf("why = %q", res.Recommendations[0].Why)
 	}
 	// PackageCount (installed packages) takes precedence over OSV lookup count:
 	// Rocky RPMs and Ubuntu LTS Pro entries expand len(Packages), while Debian
@@ -945,33 +1014,13 @@ func TestPackageCountScore(t *testing.T) {
 		i.Platforms[0].Packages = makePkgs("Debian:13", 75)
 	})
 	res = run(t, snap(rocky, debian), model.Request{})
-	if res.Pick.Image != "python:rocky" || res.Pick.Breakdown.Packages != 5 || res.RunnersUp[0].Breakdown.Packages >= 5 {
-		t.Fatalf("installed vs OSV count: pick %+v runner %+v", res.Pick, res.RunnersUp[0])
+	if res.Recommendations[0].Image != "python:rocky" || res.Recommendations[0].Breakdown.Packages != 5 || res.RunnersUp[0].Breakdown.Packages >= 5 {
+		t.Fatalf("installed vs OSV count: pick %+v runner %+v", res.Recommendations[0], res.RunnersUp[0])
 	}
 	// Synthetic snapshots omitting PackageCount fall back to len(Packages).
 	fallback := small("fallback", func(i *model.Image) { i.Platforms[0].Packages = makePkgs("Debian:13", 750) })
-	if got := run(t, snap(fallback), model.Request{}).Pick.Breakdown.Packages; got != 0 {
+	if got := run(t, snap(fallback), model.Request{}).Recommendations[0].Breakdown.Packages; got != 0 {
 		t.Errorf("fallback packages score = %v, want 0", got)
-	}
-	// Lean Alpine servers (e.g. nginx:alpine-slim) beat larger Debian builds
-	// cleanly, while Python/Node slim stays on glibc via the 3-point tie margin.
-	srvAlpine := small("srv-alpine", func(i *model.Image) {
-		i.OS, i.Libc, i.Platforms[0].SizeMB, i.Platforms[0].PackageCount = "alpine", "musl", 8, 25
-	})
-	srvDebian := small("srv-debian", func(i *model.Image) {
-		i.Platforms[0].SizeMB, i.Platforms[0].PackageCount = 70, 140
-	})
-	if pick := run(t, snap(srvAlpine, srvDebian), model.Request{}).Pick; pick.Image != "python:srv-alpine" {
-		t.Errorf("lean server: picked %s (score %.1f)", pick.Image, pick.Score)
-	}
-	pyAlpine := small("py-alpine", func(i *model.Image) {
-		i.OS, i.Libc, i.Platforms[0].SizeMB, i.Platforms[0].PackageCount = "alpine", "musl", 17, 41
-	})
-	pySlim := small("py-slim", func(i *model.Image) {
-		i.Platforms[0].SizeMB, i.Platforms[0].PackageCount = 43, 96
-	})
-	if pick := run(t, snap(pyAlpine, pySlim), model.Request{}).Pick; pick.Image != "python:py-slim" {
-		t.Errorf("python slim vs alpine: picked %s (score %.1f)", pick.Image, pick.Score)
 	}
 }
 
@@ -986,23 +1035,23 @@ func TestOSSupportScore(t *testing.T) {
 	scratch := small("scratch", func(i *model.Image) { i.OS, i.OSVersion, i.OSEOL, i.Libc = "scratch", "", "", "none" })
 
 	res := run(t, snap(fresh, sixMonths), model.Request{})
-	if res.Pick.Image != "python:fresh" || res.Pick.Breakdown.Support != 10 || res.RunnersUp[0].Breakdown.Support >= 6 {
-		t.Fatalf("pick %+v runner %+v", res.Pick, res.RunnersUp[0])
+	if res.Recommendations[0].Image != "python:fresh" || res.Recommendations[0].Breakdown.Support != 10 || res.RunnersUp[0].Breakdown.Support >= 6 {
+		t.Fatalf("pick %+v runner %+v", res.Recommendations[0], res.RunnersUp[0])
 	}
 	// Six months left must beat an image with an unknown Linux support date.
 	res = run(t, snap(sixMonths, unknown), model.Request{})
-	if res.Pick.Image != "python:six-months" || res.RunnersUp[0].Breakdown.Support != 0 {
-		t.Fatalf("six-months vs unknown: pick %+v runner %+v", res.Pick, res.RunnersUp[0])
+	if res.Recommendations[0].Image != "python:six-months" || res.RunnersUp[0].Breakdown.Support != 0 {
+		t.Fatalf("six-months vs unknown: pick %+v runner %+v", res.Recommendations[0], res.RunnersUp[0])
 	}
 	// Alone, an image with an unknown Linux support date gets 0 for support and warns.
 	unkRes := run(t, snap(unknown), model.Request{})
-	if unkRes.Pick.Breakdown.Support != 0 || !strings.Contains(strings.Join(unkRes.Warnings, "\n"), "No support end date is published for the Linux distribution") {
-		t.Fatalf("unknown OSEOL: pick=%+v warnings=%v", unkRes.Pick, unkRes.Warnings)
+	if unkRes.Recommendations[0].Breakdown.Support != 0 || !strings.Contains(strings.Join(unkRes.Warnings, "\n"), "No support end date is published for the Linux distribution") {
+		t.Fatalf("unknown OSEOL: pick=%+v warnings=%v", unkRes.Recommendations[0], unkRes.Warnings)
 	}
 	// Scratch keeps full runtime support marks and emits no unknown-Linux warning.
 	scrRes := run(t, snap(scratch), model.Request{})
-	if scrRes.Pick.Breakdown.Support != 10 || strings.Contains(strings.Join(scrRes.Warnings, "\n"), "Linux distribution") {
-		t.Fatalf("scratch OSEOL: pick=%+v warnings=%v", scrRes.Pick, scrRes.Warnings)
+	if scrRes.Recommendations[0].Breakdown.Support != 10 || strings.Contains(strings.Join(scrRes.Warnings, "\n"), "Linux distribution") {
+		t.Fatalf("scratch OSEOL: pick=%+v warnings=%v", scrRes.Recommendations[0], scrRes.Warnings)
 	}
 }
 
@@ -1011,7 +1060,7 @@ func TestMultiArchRoundedScoreTie(t *testing.T) {
 		i.Platforms[0].SizeMB = 40.0
 		i.Platforms = append(i.Platforms, model.Platform{Arch: "arm64", Digest: "sha256:arm64", SizeMB: 40.05, Created: "2026-12-20"})
 	})
-	p := run(t, snap(i), model.Request{Arch: []string{"amd64", "arm64"}}).Pick
+	p := run(t, snap(i), model.Request{Arch: []string{"amd64", "arm64"}}).Recommendations[0]
 	if p.ScoreByArch["amd64"] != p.ScoreByArch["arm64"] || p.ScoredArch != "" {
 		t.Errorf("rounded arch tie: ScoreByArch=%v ScoredArch=%q", p.ScoreByArch, p.ScoredArch)
 	}

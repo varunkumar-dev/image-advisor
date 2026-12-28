@@ -2,28 +2,37 @@
 
 Ask an AI model for a Dockerfile and it picks the base image from memory. It can't know which tags were rebuilt last week, which are out of support, or which picked up a critical vulnerability this morning.
 
-image-advisor fixes that. It's a small program that AI coding agents such as Claude Code, Codex and Cursor can call to ask "which image should I use?". It looks up the current facts, compares the options and answers with one image, pinned to an exact build:
+image-advisor fixes that. It's a small program that AI coding agents such as Claude Code, Codex and Cursor can call to ask "which image should I use?". It looks up the current facts, compares the options and answers with the best Debian or Ubuntu image and the best Alpine one, each pinned to an exact build:
 
 ```
-$ image-advisor recommend --family python --version 3.13 --libc glibc
+$ image-advisor recommend --family python
 
-FROM python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 
-python:3.13-slim is the only image compared that fits the request and has no vulnerability that is being used in attacks.
-python:3.13-slim (amd64) has 127 known vulnerabilities. 8 can be fixed by an update, including 5 critical or high. 26 critical or high have no fix yet. None are known to be used in attacks.
+python:3.15-slim is the only glibc image compared that fits the request and has no vulnerability that is being used in attacks.
+python:3.15-slim (amd64) has 124 known vulnerabilities. 3 can be fixed by an update, including 1 critical or high. 26 critical or high have no fix yet. None are known to be used in attacks.
+
+FROM python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
+
+python:3.15-alpine is the only musl image compared that fits the request.
+python:3.15-alpine (amd64) has 8 known vulnerabilities. 8 can be fixed by an update, including 3 critical or high. None are known to be used in attacks.
+
+How to choose: Use python:3.15-alpine if everything the project installs works with musl, the C library in Alpine. If not, or if you are unsure, use python:3.15-slim, which has glibc. Do not choose by the vulnerability totals alone.
+
 Checked for amd64. The digest can cover other processor types, which were not checked.
 
-IMAGE                               SCORE   SIZE MB   VULNS  FIXABLE     REBUILT  SUPPORTED UNTIL  LINUX UNTIL
-python:3.13-slim                     81.5      43.2     127        8  2026-12-19  2029-10-31       2030-06-30
-python:3.13                          66.3     414.5     572        8  2026-12-19  2029-10-31       2030-06-30
-Rejected python:3.13-alpine: uses musl
-Warning: python:3.13 was compared but is not a safe fallback. It contains a known-exploited vulnerability with no fix yet: CVE-2026-123158.
-Next: Build the application and run its tests on this image. If the build or tests fail because of the image, ask the user what to do. Every other image compared that fits contains a vulnerability that is being used in attacks and has no fix yet.
+IMAGE                               SCORE   SIZE MB   VULNS  FIXABLE  NO FIX     REBUILT  SUPPORTED UNTIL  LINUX UNTIL
+python:3.15-slim                     91.7      44.6     124        3     121  2026-12-19  2031-10-31       2030-06-30
+python:3.15-alpine                   86.6      20.0       8        8       0  2026-12-16  2031-10-31       2028-11-01
+python:3.15                          68.3     420.0     569        3     566  2026-12-19  2031-10-31       2030-06-30
+Warning: Alpine mostly does not list vulnerabilities that have no fix, so python:3.15-alpine can have more than are shown. Do not compare its total or its score with those of an image on another distribution.
+Warning: python:3.15 was compared but is not a safe fallback. It contains a known-exploited vulnerability with no fix yet: CVE-2026-123158.
+Next: Build the application and run its tests on that image. If the build or tests fail on python:3.15-alpine because of the image, use python:3.15-slim instead. If they fail on python:3.15-slim because of the image, ask the user what to do. Every other glibc image compared contains a vulnerability that is being used in attacks and has no fix yet.
 
-Checked 2026-12-26T16:48:21Z. Oldest data used: 2026-12-26T16:46:32Z.
+Checked 2026-12-28T19:08:33Z. Oldest data used: 2026-12-28T15:59:56Z.
 ```
 
-Fixed rules make the choice, not the AI, so the same facts always give the same answer. It runs on your computer and needs no account or API key.
+Fixed rules rank the images, not the AI, so the same facts always give the same answer. The one thing left to the AI is whether your project works on Alpine, because it can see your project and this tool can't. When there's no such choice, you get one image. It runs on your computer and needs no account or API key.
 
 It's an early version. It covers the current [Docker Official Images](https://hub.docker.com/search?badges=official) for `amd64` and `arm64`, with [some exceptions](#what-it-cant-do).
 
@@ -128,13 +137,13 @@ Most other MCP clients, including Claude Desktop, take a configuration like this
 {"mcpServers": {"image-advisor": {"command": "/full/path/to/image-advisor", "args": ["mcp"]}}}
 ```
 
-Then ask for what you need, such as "write a Dockerfile for this project". The model calls a tool named `recommend_image`, fills in the options from your project and uses the image it gets back.
+Then ask for what you need, such as "write a Dockerfile for this project". The model calls a tool named `recommend_image`, fills in the options from your project and uses an image from the answer. If there are two, the answer tells it how to choose.
 
 ### How much context it uses
 
-Very little. There's only one tool, and its description and options are about 2,800 characters, or under 1,000 tokens by our estimate. Some agents also load the description of the answer's format, which adds about 6,500 characters.
+Very little. There's only one tool, and its description and options, with the instructions, are about 3,300 characters, or under 1,000 tokens by our estimate. Some agents also load the description of the answer's format, which adds about 8,200 characters.
 
-A typical answer is another 2,300 to 3,200 characters, also around 1,000 tokens. One for two processor types is about 4,000 characters. It gives vulnerability counts, not the full list, and names only the ones being used in attacks. So `python:3.13`, with hundreds of vulnerabilities, takes no more room than a clean image.
+A typical answer is another 3,000 to 4,000 characters, also around 1,000 tokens. One for two processor types is up to about 5,000 characters. It gives vulnerability counts, not the full list, and names only the ones being used in attacks. So `python:3.13`, with hundreds of vulnerabilities, takes no more room than a clean image.
 
 ## Use it from the command line
 
@@ -152,12 +161,12 @@ Only `--family` is required. AI coding agents have the same options, written wit
 | `--version` | newest supported | A version, such as `3.13`. An exact one, such as `3.13.2`, allows only that, and Docker keeps few of them up to date. If it has moved on, or the image's names don't confirm that version, there's no recommendation and the answer says which version to ask for. Where a project has long-term support releases, the default is the newest of those |
 | `--variant` | the plain image | A kind of build, such as `jre` for Java or `fpm` for PHP. The answer lists the others. Slim and Alpine builds are not variants, because every variant already includes them |
 | `--arch` | `amd64` | Processor types, separated by commas. The image must support all of them |
-| `--libc` | `any` | `glibc` or `musl`. Choose `glibc` if you install prebuilt binaries that have no musl version, such as PyTorch |
+| `--libc` | `any` | `glibc` or `musl`, for just one recommendation. Choose `glibc` if you install prebuilt binaries that have no musl version, such as PyTorch |
 | `--os` | `any` | One distribution, such as `debian` |
 | `--needs-shell` | `unknown` | `yes` removes images that have no shell |
 | `--max-size-mb` | no limit | The largest download you accept, compared to the byte. Sizes are shown rounded up to 0.1 MB |
 | `--priority` | `security` | `security`, `balanced` or `size`. See the [score table](#how-it-chooses) |
-| `--max-candidates` | `5` | How many ranked images to show, up to 10 |
+| `--max-candidates` | `5` | How many images to show, up to 10. The one or two recommendations are always shown |
 | `--sources` | `official,verified` | Allowed publishers. Every image covered today is official, so this changes nothing yet |
 | `--use-case` | | What the image is for. It's only repeated in the answer |
 | `--offline` | off | Use only what earlier requests saved |
@@ -182,7 +191,7 @@ The exit code tells a script what happened: `0` for a recommendation, `2` when n
 
 **Don't use `0` as permission to deploy.** It only says that there's a recommendation. That can be an image with a vulnerability that's being used in attacks, if nothing better was found, or one chosen from data that's up to 7 days old, or without the images that couldn't be checked. The answer says so each time. In a script, read `known_exploited`, `rejected`, `freshness` and `warnings` from the `--json` answer, and let a person review the change.
 
-The full answer has the pick, two runners-up in case the pick doesn't work for your app, the score for each category, every rejected image with the reason, any warnings, and how old the data is.
+The `--json` answer has one or two `recommendations`, `how_to_choose` when there are two, up to two runners-up, the score for each category, every rejected image with the reason, any warnings, and how old the data is. For each image it gives the number of known vulnerabilities, how many have a fix, how many don't, and how many of each are critical or high.
 
 ## How it chooses
 
@@ -219,7 +228,18 @@ Vulnerabilities with no fix yet are left out because Debian and Ubuntu list them
 
 An image with a vulnerability that's being used in attacks and has no fix yet only comes first when no other image compared fits, whatever its score. Then the answer warns you, and says so if there are more it could have looked at.
 
-Otherwise the highest score wins. Except under `--priority size`, a glibc image within 3 points of a non-glibc leader wins for compatibility; among images with the same libc, the higher score still wins. Exact score ties are decided by glibc then the smaller download (or the smaller download first under `--priority size`), and the answer says so. If nobody publishes a support date for the runtime or the Linux distribution underneath (other than `scratch`), the image stays in but gets 0 for support and a warning.
+Otherwise the highest score wins, and the smaller download decides between equal scores. If nobody publishes a support date for the runtime or the Linux distribution underneath (other than `scratch`), the image stays in but gets 0 for support and a warning.
+
+### Debian or Alpine
+
+The score never chooses between an image with glibc, such as Debian or Ubuntu, and one with musl, which is Alpine. When a family has both, you get the best of each, for two reasons:
+
+- **Their vulnerability lists can't be compared.** Debian and Ubuntu list vulnerabilities that have no fix. Alpine mostly doesn't, so its totals look better than they are. Any way of scoring that gap would favour one side.
+- **Alpine doesn't work for every project.** Some prebuilt software needs glibc. The tool can't see what you install, but the AI agent or person asking can.
+
+So the answer gives one rule: use Alpine if everything the project installs works with musl. If not, or if you're unsure, use the other one. If the Alpine build fails, the other one is the fallback. For `postgres`, the answer also says to keep the C library that existing data was created with, because a change can break its indexes.
+
+You get one recommendation when only one kind exists or fits, when you set `--libc` or `--os`, or when only one of the two is free of vulnerabilities that are being used in attacks.
 
 ## Where the facts come from
 
@@ -250,7 +270,7 @@ Docker publishes a list of contents with about three quarters of the images. For
 
 ## How accurate it is
 
-On 28 December 2026 we benchmarked the current `security`-priority pipeline against [Grype](https://github.com/anchore/grype) on 24 fixed `amd64` digests across 11 official image families (`go run ./internal/benchmark`; see [docs/benchmark-2026-12-28.md](docs/benchmark-2026-12-28.md)). Permanent-ID recall was **97.2%** overall (**99.5%** on Debian/Ubuntu, **60.6%** on Alpine due to Grype CPE matches), severity agreement on shared CVEs was **98.0%** overall (**99.0%** on Debian/Ubuntu, **72.0%** on Alpine), and OSV vs. Grype agreed on the winning image in **11 of 11 families**.
+On 28 December 2026 we benchmarked the current `security`-priority pipeline against [Grype](https://github.com/anchore/grype) on 24 fixed `amd64` digests across 11 official image families (`go run ./internal/benchmark`; see [docs/benchmark-2026-12-28.md](docs/benchmark-2026-12-28.md)). Permanent-ID recall was **97.2%** overall (**99.5%** on Debian/Ubuntu, **60.6%** on Alpine due to Grype CPE matches), severity agreement on shared CVEs was **98.0%** overall (**99.0%** on Debian/Ubuntu, **72.0%** on Alpine). The tool picked the same image from either source in both groups that had more than one to choose from: `python` with glibc and `nginx` with musl. The other 20 groups had only one image each.
 
 Earlier, on 24 December 2026, we compared it with a full [Trivy](https://github.com/aquasecurity/trivy) scan of 169 images from across the Official Images (97.6% permanent-ID recall; 98.9% on 32 Ubuntu images after the 25 December fix).
 
@@ -259,9 +279,9 @@ Earlier, on 24 December 2026, we compared it with a full [Trivy](https://github.
 - **Check some images.** OSV has too little data on Oracle Linux, Amazon Linux, Red Hat and Photon, and Debian testing has no release number to look up. That rules out `mysql`, `percona`, `elasticsearch`, `kibana`, `logstash` 9, `amazonlinux`, `oraclelinux`, `photon`, `r-base` and the default `amazoncorretto`, plus the Red Hat builds of `eclipse-temurin` and `swift`.
 - **See everything inside an image.** Software compiled from source, such as the Python interpreter or Redis itself, is often missing from the contents list, and so are its vulnerabilities. The same goes for the libraries bundled with Julia.
 - **Catch the newest PHP problems.** OSV can be slow to link them to packages, which affects images such as `nextcloud`.
-- **Compare Alpine and Debian exactly.** Leaving out vulnerabilities with no fix makes the scores fairer, but they're still real. A Debian image can win while it has many of them, so check its total. Nobody can tell you how many Alpine has.
+- **Compare Alpine and Debian exactly.** Alpine mostly doesn't list vulnerabilities that have no fix, so nobody can tell you how many it has. That's why the answer [gives you both](#debian-or-alpine).
 - **Compare everything at once.** One request looks at up to 12 images, newest version first, and tells you if there were more. Set a version to narrow it down.
-- **Test your app.** Build and test it with the image you get. If that fails, try the image that the answer names next. It never names one with a vulnerability that's being used in attacks, and it says so when that image isn't among the ones shown.
+- **Test your app.** Build and test it with the image you get. If that fails, do what the answer says next. It never names an image to try next that has a vulnerability being used in attacks, and it says so when that image isn't among the ones shown.
 
 ## Run the tests
 

@@ -51,8 +51,8 @@ func TestCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	var r model.Result
-	if err := json.Unmarshal([]byte(out), &r); err != nil || !strings.HasPrefix(r.Pick.Pinned, "python:3.13-alpine@sha256:") {
-		t.Fatalf("%v %+v", err, r.Pick)
+	if err := json.Unmarshal([]byte(out), &r); err != nil || len(r.Recommendations) != 2 || !strings.HasPrefix(r.Recommendations[1].Pinned, "python:3.13-alpine@sha256:") {
+		t.Fatalf("%v %+v", err, r.Recommendations)
 	}
 	// Finish line: the same input and data give identical output.
 	timed := regexp.MustCompile(`"checked_at": "[^"]*"|Checked \S+`)
@@ -88,6 +88,21 @@ func TestTextAnswer(t *testing.T) {
 	}
 }
 
+func TestTextAnswerWithTwoRecommendations(t *testing.T) {
+	seed(t)
+	out, err := cli(t, "recommend", "--family", "python", "--offline")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const image = `FROM python:3\.13-%[1]s@sha256:[0-9a-f]{64}\n\npython:3\.13-%[1]s .+\.\n.*python:3\.13-%[1]s \(amd64\).*\.\n`
+	if !regexp.MustCompile(`^` + fmt.Sprintf(image, "slim") + `\n` + fmt.Sprintf(image, "alpine") + `\nHow to choose: Use python:3\.13-alpine if .+\.\n\nChecked for amd64\. .+\.\n\nIMAGE .+ FIXABLE  NO FIX `).MatchString(out) {
+		t.Errorf("unexpected layout:\n%s", out)
+	}
+	if !strings.Contains(out, "\nNext: Build the application and run its tests on that image. If the build or tests fail on python:3.13-alpine because of the image, use python:3.13-slim instead.\n") {
+		t.Errorf("no next steps:\n%s", out)
+	}
+}
+
 func TestCLIErrors(t *testing.T) {
 	seed(t)
 	for _, args := range [][]string{{"nope"}, {"recommend", "--offline"}, {"recommend", "--family", "cobol", "--offline"}, {"recommend", "--family", "python", "extra"}, {"scan"}} {
@@ -114,7 +129,7 @@ func TestRealProgram(t *testing.T) {
 		c := exec.Command(bin, append([]string{"recommend", "--family=python", "--offline", "--json"}, strings.Fields(args)...)...)
 		out, _ := c.Output()
 		var r model.Result
-		if got := c.ProcessState.ExitCode(); got != want || want != 1 && (json.Unmarshal(out, &r) != nil || (r.Pick != nil) != (want == 0)) {
+		if got := c.ProcessState.ExitCode(); got != want || want != 1 && (json.Unmarshal(out, &r) != nil || (len(r.Recommendations) > 0) != (want == 0)) {
 			t.Errorf("%q: exit code %d, want %d\n%s", args, got, want, out)
 		}
 	}
@@ -163,10 +178,10 @@ func TestRealProgram(t *testing.T) {
 	if err := json.Unmarshal(b, &r); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(r.Pick.Pinned, "python:3.13-slim@sha256:") || r.UseCase != "FastAPI service" {
-		t.Fatalf("pick %+v", r.Pick)
+	if !strings.HasPrefix(r.Recommendations[0].Pinned, "python:3.13-slim@sha256:") || r.UseCase != "FastAPI service" {
+		t.Fatalf("pick %+v", r.Recommendations[0])
 	}
-	if text := res.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, r.Pick.Pinned) {
+	if text := res.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, r.Recommendations[0].Pinned) {
 		t.Fatal("text answer has no pinned image")
 	}
 	bad := call(map[string]any{"use_case": "x", "offline": true})

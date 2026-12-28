@@ -118,12 +118,12 @@ func (a *Advisor) Recommend(ctx context.Context, req model.Request) (model.Resul
 	if err != nil {
 		return res, err
 	}
-	if r.ShadowEPSS && res.Pick != nil {
+	if r.ShadowEPSS && len(res.Recommendations) > 0 {
 		if note := a.attachEPSS(ctx, s, r, &res, ev, now); note != "" {
 			notes = append(notes, note)
 		}
 	}
-	if res.Pick == nil {
+	if len(res.Recommendations) == 0 {
 		// Nothing fits so far, which is not the same as nothing fitting.
 		for _, i := range skipped {
 			res.Rejected = append(res.Rejected, model.Rejected{Image: i.Ref(), Filter: "cannot-check", Reason: "it was not looked at, because one request only compares so many images"})
@@ -505,17 +505,20 @@ func (a *Advisor) attachEPSS(ctx context.Context, s model.Snapshot, r model.Requ
 		byImage[img.Ref()] = vs
 	}
 	var allIDs []string
-	collect := func(sc *model.Scored) {
+	var shown []*model.Scored
+	for i := range res.Recommendations {
+		shown = append(shown, &res.Recommendations[i].Scored)
+	}
+	for i := range res.RunnersUp {
+		shown = append(shown, &res.RunnersUp[i])
+	}
+	for i := range res.OtherCompared {
+		shown = append(shown, &res.OtherCompared[i])
+	}
+	for _, sc := range shown {
 		for _, v := range byImage[sc.Image] {
 			allIDs = append(allIDs, v.ID)
 		}
-	}
-	collect(res.Pick)
-	for i := range res.RunnersUp {
-		collect(&res.RunnersUp[i])
-	}
-	for i := range res.OtherCompared {
-		collect(&res.OtherCompared[i])
 	}
 	if len(allIDs) == 0 {
 		return ""
@@ -554,15 +557,8 @@ func (a *Advisor) attachEPSS(ctx context.Context, s model.Snapshot, r model.Requ
 	if !info.At.IsZero() {
 		ev.add("FIRST EPSS", cache.Info{At: info.At})
 	}
-	summarize := func(sc *model.Scored) {
+	for _, sc := range shown {
 		sc.Vulns.EPSS = summarizeEPSS(byImage[sc.Image], scores, missingSet)
-	}
-	summarize(res.Pick)
-	for i := range res.RunnersUp {
-		summarize(&res.RunnersUp[i])
-	}
-	for i := range res.OtherCompared {
-		summarize(&res.OtherCompared[i])
 	}
 	return strings.Join(notes, " ")
 }
