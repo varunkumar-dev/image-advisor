@@ -162,7 +162,6 @@ Only `--family` is required. AI coding agents have the same options, written wit
 | `--use-case` | | What the image is for. It's only repeated in the answer |
 | `--offline` | off | Use only what earlier requests saved |
 | `--epss` | off | Attach shadow-mode FIRST EPSS exploit probabilities (CLI only; does not affect scores or ranking) |
-| `--vex` | | Path to an OpenVEX v0.2.0 JSON file marking inapplicable vulnerabilities as `not_affected` for digest-pinned official builds (CLI only; always reported in `not_affected`, `known_exploited_not_affected`, and warnings) |
 | `--json` | off | Print the full answer as JSON. Command line only |
 
 Some common names work as shortcuts for `--family`:
@@ -181,7 +180,7 @@ Some common names work as shortcuts for `--family`:
 
 The exit code tells a script what happened: `0` for a recommendation, `2` when no image fits the request, `3` when none was recommended but one that couldn't be checked might fit, and `1` for any other problem, such as a wrong option or an unreachable source.
 
-**Don't use `0` as permission to deploy.** It only says that there's a recommendation. That can be an image with a vulnerability that's being used in attacks, if nothing better was found, or one chosen from data that's up to 7 days old, or without the images that couldn't be checked. The answer says so each time. In a script, read `known_exploited`, `known_exploited_not_affected`, `rejected`, `freshness` and `warnings` from the `--json` answer, and let a person review the change.
+**Don't use `0` as permission to deploy.** It only says that there's a recommendation. That can be an image with a vulnerability that's being used in attacks, if nothing better was found, or one chosen from data that's up to 7 days old, or without the images that couldn't be checked. The answer says so each time. In a script, read `known_exploited`, `rejected`, `freshness` and `warnings` from the `--json` answer, and let a person review the change.
 
 The full answer has the pick, two runners-up in case the pick doesn't work for your app, the score for each category, every rejected image with the reason, any warnings, and how old the data is.
 

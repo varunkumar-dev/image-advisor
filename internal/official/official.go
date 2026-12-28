@@ -201,7 +201,6 @@ func Select(family string, builds []Build, cycles []model.Cycle, today string) (
 		}
 		c.img.Version, c.img.Patch = line, patchOf(b.Tags, line)
 		c.img.ExactTag = exactTag(b.Tags, c.img.Patch)
-		c.img.Tags = slices.Clone(b.Tags)
 		for v := range names {
 			c.img.VariantNames = append(c.img.VariantNames, v)
 		}

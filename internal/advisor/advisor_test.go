@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -17,7 +15,6 @@ import (
 	"github.com/varunkumar-dev/image-advisor/internal/live"
 	"github.com/varunkumar-dev/image-advisor/internal/livetest"
 	"github.com/varunkumar-dev/image-advisor/internal/model"
-	"github.com/varunkumar-dev/image-advisor/internal/vex"
 )
 
 var (
@@ -327,7 +324,7 @@ func TestEveryProcessorTypeHasToFit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		problem, err := a.fill(ctx, &img, []string{"amd64", "arm64"}, support, nil, nil, now, &evidence{stale: map[string]time.Time{}, used: map[string]bool{}})
+		problem, err := a.fill(ctx, &img, []string{"amd64", "arm64"}, support, now, &evidence{stale: map[string]time.Time{}, used: map[string]bool{}})
 		if err != nil || problem != "" || img.HasShell || !img.OSEnded || img.OS != "alpine and debian" || img.Libc != "glibc and musl" || img.Platforms[0].PackageCount == 0 || len(img.Platforms[0].Packages) == 0 {
 			t.Errorf("%s: %v %q %+v", odd, err, problem, img)
 		}
@@ -554,7 +551,7 @@ func TestLinuxSupportCoversEveryProcessorType(t *testing.T) {
 		}
 		support["alpine"] = []model.Cycle{{Name: "3.9", EOL: x.eol}}
 		img := model.Image{Repo: "python", Tag: "3.13-slim", Platforms: []model.Platform{{Arch: "amd64"}, {Arch: "arm64"}}}
-		if _, err := advise(s).fill(ctx, &img, []string{"amd64", "arm64"}, support, nil, nil, now, &evidence{stale: map[string]time.Time{}, used: map[string]bool{}}); err != nil || img.OSEOL != x.want {
+		if _, err := advise(s).fill(ctx, &img, []string{"amd64", "arm64"}, support, now, &evidence{stale: map[string]time.Time{}, used: map[string]bool{}}); err != nil || img.OSEOL != x.want {
 			t.Errorf("%q: got %q, %v", x.eol, img.OSEOL, err)
 		}
 	}
@@ -648,208 +645,24 @@ func TestEPSSShadowModeDoesNotChangeRanking(t *testing.T) {
 	}
 }
 
-func TestLocalVEXFile(t *testing.T) {
-	c := livetest.New(t).Client(t.TempDir())
-	digest, _, err := c.Digest(ctx, "python", "3.13-slim")
-	if err != nil {
-		t.Fatal(err)
-	}
-	vexPath := filepath.Join(t.TempDir(), "app.vex.json")
-	doc := fmt.Sprintf(`{
-		"@context": "https://openvex.dev/ns/v0.2.0",
-		"@id": "https://example.org/vex/local",
-		"author": "test",
-		"timestamp": "2026-12-24T00:00:00Z",
-		"version": 1,
-		"statements": [{
-			"vulnerability": {"name": "CVE-2026-1000"},
-			"products": [{"@id": "pkg:oci/python@%s"}],
-			"status": "not_affected",
-			"justification": "vulnerable_code_not_present"
-		}]
-	}`, digest)
-	if err := os.WriteFile(vexPath, []byte(doc), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	res, err := advise(c).Recommend(ctx, model.Request{Family: "python", Libc: "glibc", VEXPath: vexPath})
-	if err != nil || res.Pick == nil {
-		t.Fatalf("%v %+v", err, res)
-	}
-	if res.Pick.Vulns.Total != 0 || !slices.Equal(res.Pick.Vulns.NotAffected, []string{"CVE-2026-1000"}) {
-		t.Fatalf("VEX did not suppress CVE-2026-1000 cleanly: %+v", res.Pick.Vulns)
-	}
-	if !strings.Contains(res.Summary, "excluded as not_affected by OpenVEX") {
-		t.Fatalf("summary misleadingly hid VEX exclusion: %q", res.Summary)
-	}
-	if !strings.Contains(strings.Join(res.Warnings, "\n"), "OpenVEX excluded 1 vulnerability") {
-		t.Fatalf("missing transparent VEX warning: %v", res.Warnings)
-	}
-	if !slices.Contains(res.Freshness.Sources, "OpenVEX") {
-		t.Fatalf("matched OpenVEX missing from sources: %v", res.Freshness.Sources)
-	}
-	// Unmatched --vex (e.g. tag-only) warns and omits OpenVEX from sources.
-	unmatchedPath := filepath.Join(t.TempDir(), "tag-only.vex.json")
-	unmatchedDoc := `{
-		"@context": "https://openvex.dev/ns/v0.2.0",
-		"@id": "https://example.org/vex/tag-only",
-		"author": "test",
-		"timestamp": "2026-12-24T00:00:00Z",
-		"version": 1,
-		"statements": [{
-			"vulnerability": {"name": "CVE-2026-1000"},
-			"products": [{"@id": "python:3.13-slim"}],
-			"status": "not_affected",
-			"justification": "vulnerable_code_not_present"
-		}]
-	}`
-	if err := os.WriteFile(unmatchedPath, []byte(unmatchedDoc), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	unmatchedRes, err := advise(c).Recommend(ctx, model.Request{Family: "python", Libc: "glibc", VEXPath: unmatchedPath})
-	if err != nil || unmatchedRes.Pick == nil {
-		t.Fatalf("%v %+v", err, unmatchedRes)
-	}
-	if unmatchedRes.Pick.Vulns.Total != 1 || slices.Contains(unmatchedRes.Freshness.Sources, "OpenVEX") {
-		t.Fatalf("unmatched VEX should not suppress or list OpenVEX source: vulns=%+v sources=%v", unmatchedRes.Pick.Vulns, unmatchedRes.Freshness.Sources)
-	}
-	if !strings.Contains(strings.Join(unmatchedRes.Warnings, "\n"), "No statement in the OpenVEX file matched") {
-		t.Fatalf("missing unmatched VEX warning: %v", unmatchedRes.Warnings)
-	}
-	// A --vex file matching the image digest but naming no present vulnerability ID warns too.
-	noFindingPath := filepath.Join(t.TempDir(), "no-finding.vex.json")
-	noFindingDoc := fmt.Sprintf(`{
-		"@context": "https://openvex.dev/ns/v0.2.0",
-		"timestamp": "2026-12-24T00:00:00Z",
-		"statements": [{
-			"vulnerability": {"name": "CVE-2026-9999"},
-			"products": [{"@id": "pkg:oci/python@%s"}],
-			"status": "not_affected",
-			"justification": "vulnerable_code_not_present"
-		}]
-	}`, digest)
-	if err := os.WriteFile(noFindingPath, []byte(noFindingDoc), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	noFindingRes, err := advise(c).Recommend(ctx, model.Request{Family: "python", Libc: "glibc", VEXPath: noFindingPath})
-	if err != nil || noFindingRes.Pick == nil {
-		t.Fatalf("%v %+v", err, noFindingRes)
-	}
-	if slices.Contains(noFindingRes.Freshness.Sources, "OpenVEX") || !strings.Contains(strings.Join(noFindingRes.Warnings, "\n"), "none of their vulnerability IDs matched any finding") {
-		t.Fatalf("expected unmatched-finding warning and no OpenVEX source: sources=%v warnings=%v", noFindingRes.Freshness.Sources, noFindingRes.Warnings)
-	}
-	// Common digest-pinned formats (pkg:docker, repository_url without image name,
-	// web-URI @id with identifiers.purl) are all accepted.
-	for name, productJSON := range map[string]string{
-		"pkg-docker":   fmt.Sprintf(`{"@id": "pkg:docker/python@%s"}`, digest),
-		"vexctl-repo":  fmt.Sprintf(`{"@id": "pkg:oci/python@%s?repository_url=index.docker.io/library"}`, digest),
-		"web-uri-purl": fmt.Sprintf(`{"@id": "https://example.org/products/python-3.13-slim", "identifiers": {"purl": "pkg:oci/python@%s"}}`, digest),
-	} {
-		p := filepath.Join(t.TempDir(), name+".vex.json")
-		body := fmt.Sprintf(`{
-			"@context": "https://openvex.dev/ns/v0.2.0",
-			"timestamp": "2026-12-24T00:00:00Z",
-			"statements": [{
-				"vulnerability": {"name": "CVE-2026-1000"},
-				"products": [%s],
-				"status": "not_affected",
-				"justification": "vulnerable_code_not_present"
-			}]
-		}`, productJSON)
-		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		got, err := advise(c).Recommend(ctx, model.Request{Family: "python", Libc: "glibc", VEXPath: p})
-		if err != nil || got.Pick == nil || got.Pick.Vulns.Total != 0 || !slices.Contains(got.Freshness.Sources, "OpenVEX") {
-			t.Errorf("%s: did not apply VEX: err=%v pick=%+v sources=%v warnings=%v", name, err, got.Pick, got.Freshness.Sources, got.Warnings)
-		}
-	}
-	// A withdrawn not_affected statement (even retracted via tag, alias tag,
-	// subcomponent, or bound web URI) must restore the KEV rejection.
-	for name, retractProduct := range map[string]string{
-		"tag":          `{"@id": "python:3.13-slim"}`,
-		"alias-tag":    `{"@id": "python:3.13-slim-trixie"}`,
-		"subcomponent": fmt.Sprintf(`{"@id": "pkg:oci/python@%s", "subcomponents": [{"@id": "pkg:deb/debian/openssl@3.5.4-1"}]}`, digest),
-		"web-uri":      `{"@id": "https://example.org/products/python-3.13-slim"}`,
-	} {
-		p := filepath.Join(t.TempDir(), "retract-"+name+".vex.json")
-		body := fmt.Sprintf(`{
-			"@context": "https://openvex.dev/ns/v0.2.0",
-			"timestamp": "2026-12-24T00:00:00Z",
-			"statements": [
-				{
-					"vulnerability": {"name": "CVE-2026-1000"},
-					"timestamp": "2026-12-24T01:00:00Z",
-					"products": [{"@id": "https://example.org/products/python-3.13-slim", "identifiers": {"purl": "pkg:oci/python@%s"}}],
-					"status": "not_affected",
-					"justification": "vulnerable_code_not_present"
-				},
-				{
-					"vulnerability": {"name": "CVE-2026-1000"},
-					"timestamp": "2026-12-24T02:00:00Z",
-					"products": [%s],
-					"status": "affected"
-				}
-			]
-		}`, digest, retractProduct)
-		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		got, err := advise(reviewData{c}).Recommend(ctx, model.Request{Family: "python", Libc: "glibc", VEXPath: p})
-		if err != nil || got.Pick != nil || !strings.HasPrefix(reason(got, "python:3.13-slim"), "known-exploited:") {
-			t.Errorf("retraction %s left KEV hidden: err=%v pick=%+v rejected=%+v", name, err, got.Pick, got.Rejected)
-		}
-	}
-	if _, err := advise(c).Recommend(ctx, model.Request{Family: "python", VEXPath: filepath.Join(t.TempDir(), "missing.json")}); err == nil {
-		t.Fatal("accepted missing VEX file")
-	}
-}
-
-type staleDigestWithOCIVEX struct {
+type staleDigest struct {
 	*live.Client
 	at time.Time
 }
 
-func (s staleDigestWithOCIVEX) Digest(ctx context.Context, repo, tag string) (string, cache.Info, error) {
+func (s staleDigest) Digest(ctx context.Context, repo, tag string) (string, cache.Info, error) {
 	d, _, err := s.Client.Digest(ctx, repo, tag)
 	return d, cache.Info{At: s.at, Stale: true}, err
 }
 
-func (s staleDigestWithOCIVEX) Contents(ctx context.Context, repo, digest, arch string) (live.Contents, error) {
-	c, err := s.Client.Contents(ctx, repo, digest, arch)
-	if err == nil && c.OS == "debian" {
-		doc, perr := vex.Parse([]byte(fmt.Sprintf(`{
-			"@context": "https://openvex.dev/ns/v0.2.0",
-			"timestamp": "2026-12-24T00:00:00Z",
-			"statements": [{
-				"vulnerability": {"name": "CVE-2026-1000"},
-				"products": [{"@id": "pkg:oci/%s@%s"}],
-				"status": "not_affected",
-				"justification": "vulnerable_code_not_present"
-			}]
-		}`, repo, digest)))
-		if perr != nil {
-			return c, perr
-		}
-		c.VEX = []vex.Document{doc}
-	}
-	return c, err
-}
-
-func TestStaleRegistryDoesNotBlameOpenVEX(t *testing.T) {
+func TestStaleRegistryIsNamed(t *testing.T) {
 	c := livetest.New(t).Client(t.TempDir())
-	res, err := advise(staleDigestWithOCIVEX{c, now.Add(-2 * 24 * time.Hour)}).Recommend(ctx, model.Request{Family: "python", Libc: "glibc"})
+	res, err := advise(staleDigest{c, now.Add(-2 * 24 * time.Hour)}).Recommend(ctx, model.Request{Family: "python", Libc: "glibc"})
 	if err != nil || res.Pick == nil {
 		t.Fatalf("%v %+v", err, res)
 	}
-	warnings := strings.Join(res.Warnings, "\n")
-	if !strings.Contains(warnings, "The image registry could not be reached") {
+	if !strings.Contains(strings.Join(res.Warnings, "\n"), "The image registry could not be reached") {
 		t.Fatalf("missing registry stale warning: %v", res.Warnings)
-	}
-	if strings.Contains(warnings, "OpenVEX could not be reached") {
-		t.Fatalf("false OpenVEX stale warning: %v", res.Warnings)
-	}
-	if !slices.Contains(res.Freshness.Sources, "OpenVEX") {
-		t.Fatalf("missing OpenVEX source: %v", res.Freshness.Sources)
 	}
 }
 

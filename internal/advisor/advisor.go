@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/varunkumar-dev/image-advisor/internal/cache"
@@ -19,7 +18,6 @@ import (
 	"github.com/varunkumar-dev/image-advisor/internal/model"
 	"github.com/varunkumar-dev/image-advisor/internal/official"
 	"github.com/varunkumar-dev/image-advisor/internal/osv"
-	"github.com/varunkumar-dev/image-advisor/internal/vex"
 )
 
 const (
@@ -104,15 +102,6 @@ func (a *Advisor) Recommend(ctx context.Context, req model.Request) (model.Resul
 	asOf := now.Truncate(24 * time.Hour)
 	ev := &evidence{stale: map[string]time.Time{}, used: map[string]bool{}}
 
-	var localVEX []vex.Document
-	if r.VEXPath != "" {
-		doc, err := vex.LoadFile(r.VEXPath)
-		if err != nil {
-			return model.Result{}, err
-		}
-		localVEX = append(localVEX, doc)
-	}
-
 	s, support, err := a.describe(ctx, r.Family, asOf, ev)
 	if err != nil {
 		return model.Result{}, err
@@ -121,19 +110,8 @@ func (a *Advisor) Recommend(ctx context.Context, req model.Request) (model.Resul
 	s.Images = engine.ExactTags(s.Images, r)
 	var notes []string
 	var skipped []model.Image
-	var vexMatch vexMatchState
 	if !s.Families[r.Family].Deprecated {
-		notes, skipped = a.lookInside(ctx, &s, r, support, localVEX, &vexMatch, asOf, ev)
-		if len(localVEX) > 0 {
-			switch {
-			case vexMatch.finding.Load():
-				ev.add("OpenVEX", cache.Info{At: now})
-			case vexMatch.build.Load():
-				notes = append(notes, "OpenVEX statements matched a compared image build, but none of their vulnerability IDs matched any finding in the compared images.")
-			default:
-				notes = append(notes, "No statement in the OpenVEX file matched any compared image build. Statements must pin an official image by digest (not by tag alone) and apply to the whole image.")
-			}
-		}
+		notes, skipped = a.lookInside(ctx, &s, r, support, asOf, ev)
 	}
 	s.CheckedAt = a.Now().UTC().Format(time.RFC3339)
 	res, err := engine.Recommend(s, r, asOf)
@@ -274,16 +252,9 @@ func (a *Advisor) describe(ctx context.Context, family string, asOf time.Time, e
 	return s, support, nil
 }
 
-// vexMatchState tracks whether user-supplied --vex statements matched a compared
-// build and whether any matched vulnerability ID appeared in the image's findings.
-type vexMatchState struct {
-	build   atomic.Bool
-	finding atomic.Bool
-}
-
 // lookInside fills in the images that could be recommended. An image that
 // cannot be checked is listed as unsupported.
-func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Request, support map[string][]model.Cycle, localVEX []vex.Document, vexMatch *vexMatchState, asOf time.Time, ev *evidence) (notes []string, skipped []model.Image) {
+func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Request, support map[string][]model.Cycle, asOf time.Time, ev *evidence) (notes []string, skipped []model.Image) {
 	todo := engine.Candidates(*s, r, asOf)
 	if len(todo) > maxLookups {
 		notes = append(notes, fmt.Sprintf("%d images fit the request; the first %d were compared, newest version first. Set version to narrow it down.", len(todo), maxLookups))
@@ -326,7 +297,7 @@ func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Req
 			s.Images = slices.Delete(s.Images, at, at+1)
 		}
 	}
-	results := a.look(ctx, todo, r.Arch, support, localVEX, vexMatch, asOf, ev, 0, report)
+	results := a.look(ctx, todo, r.Arch, support, asOf, ev, 0, report)
 	settle(todo, results)
 
 	// Another distribution release can fit where the usual one does not, or be
@@ -361,7 +332,7 @@ func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Req
 			break
 		}
 		s.Images = append(s.Images, others...)
-		settle(others, a.look(ctx, others, r.Arch, support, localVEX, vexMatch, asOf, ev, looked, report))
+		settle(others, a.look(ctx, others, r.Arch, support, asOf, ev, looked, report))
 		looked += len(others)
 		found = slices.ContainsFunc(s.Images, good)
 	}
@@ -392,7 +363,7 @@ type outcome struct {
 
 // look fills in several images at the same time. before is the number of images
 // that an earlier call has done.
-func (a *Advisor) look(ctx context.Context, images []model.Image, archs []string, support map[string][]model.Cycle, localVEX []vex.Document, vexMatch *vexMatchState, asOf time.Time, ev *evidence, before int, report func(done, total int)) []outcome {
+func (a *Advisor) look(ctx context.Context, images []model.Image, archs []string, support map[string][]model.Cycle, asOf time.Time, ev *evidence, before int, report func(done, total int)) []outcome {
 	results := make([]outcome, len(images))
 	report(before, before+len(images))
 	var (
@@ -405,7 +376,7 @@ func (a *Advisor) look(ctx context.Context, images []model.Image, archs []string
 		go func() {
 			defer wg.Done()
 			o := &results[n]
-			o.problem, o.err = a.fill(ctx, &images[n], archs, support, localVEX, vexMatch, asOf, ev)
+			o.problem, o.err = a.fill(ctx, &images[n], archs, support, asOf, ev)
 			mu.Lock()
 			defer mu.Unlock()
 			done++
@@ -429,7 +400,7 @@ func firstLine(err error) string {
 var errIncomplete = errors.New("not every vulnerability detail could be read; ask again in a minute")
 
 // fill looks up the digest, the contents and the vulnerabilities of an image.
-func (a *Advisor) fill(ctx context.Context, img *model.Image, archs []string, support map[string][]model.Cycle, localVEX []vex.Document, vexMatch *vexMatchState, asOf time.Time, ev *evidence) (problem string, err error) {
+func (a *Advisor) fill(ctx context.Context, img *model.Image, archs []string, support map[string][]model.Cycle, asOf time.Time, ev *evidence) (problem string, err error) {
 	digest, info, err := a.Source.Digest(ctx, img.Repo, img.Tag)
 	if err != nil {
 		return "", err
@@ -500,50 +471,6 @@ func (a *Advisor) fill(ctx context.Context, img *model.Image, archs []string, su
 			eols = append(eols, line.EOL)
 		}
 		img.OSEnded = img.OSEnded || line.Over(asOf.Format("2006-01-02"))
-		if len(c.VEX) > 0 || len(localVEX) > 0 {
-			target := vex.Target{
-				Repo:           img.Repo,
-				Tag:            img.Tag,
-				Tags:           img.Tags,
-				Arch:           p.Arch,
-				IndexDigest:    digest,
-				PlatformDigest: c.Platform.Digest,
-			}
-			docs := append(slices.Clone(c.VEX), localVEX...)
-			if len(c.VEX) > 0 {
-				// OCI VEX comes from the immutable content-addressed attestation
-				// under the digest, so registry staleness belongs to the registry
-				// source alone and must not emit a false "OpenVEX could not be
-				// reached" warning.
-				ev.add("OpenVEX", cache.Info{At: info.At})
-			}
-			combined := vex.NotAffected(docs, target)
-			img.Platforms[n].NotAffected = combined
-			if len(localVEX) > 0 && vexMatch != nil {
-				findingIDs := make([]string, 0, len(c.Platform.Vulns))
-				for _, v := range c.Platform.Vulns {
-					findingIDs = append(findingIDs, v.ID)
-				}
-				matchedBuild, matchedFinding := vex.MatchSummary(localVEX, target, findingIDs)
-				if matchedBuild {
-					vexMatch.build.Store(true)
-				}
-				if matchedFinding {
-					vexMatch.finding.Store(true)
-				} else if len(c.VEX) > 0 {
-					// If a local loose retraction changed an OCI VEX exclusion on a
-					// finding actually present in this build, count it as matched.
-					ociOnly := vex.NotAffected(c.VEX, target)
-					for _, id := range ociOnly {
-						if !slices.Contains(combined, id) && slices.Contains(findingIDs, id) {
-							vexMatch.build.Store(true)
-							vexMatch.finding.Store(true)
-							break
-						}
-					}
-				}
-			}
-		}
 	}
 	img.OS, img.OSVersion, img.Libc = each(systems), each(versions), each(libcs)
 	if len(eols) > 0 {
@@ -572,11 +499,7 @@ func (a *Advisor) attachEPSS(ctx context.Context, s model.Snapshot, r model.Requ
 		var vs []model.Vuln
 		for _, p := range img.Platforms {
 			if slices.Contains(r.Arch, p.Arch) {
-				for _, v := range p.Vulns {
-					if !slices.Contains(p.NotAffected, v.ID) {
-						vs = append(vs, v)
-					}
-				}
+				vs = append(vs, p.Vulns...)
 			}
 		}
 		byImage[img.Ref()] = vs

@@ -69,9 +69,6 @@ type Image struct {
 	Alternatives []Image `json:"-"`
 	// ExactTag is a tag for the same build that names its Patch.
 	ExactTag string `json:"-"`
-	// Tags are all known alias tags of this build (e.g. 3.13-slim-trixie),
-	// used for fail-safe OpenVEX retraction matching.
-	Tags []string `json:"-"`
 }
 
 // Ref is the image name with its tag.
@@ -92,7 +89,6 @@ type Platform struct {
 	PackageCount int       `json:"package_count,omitempty"`
 	Packages     []Package `json:"packages"`
 	Vulns        []Vuln    `json:"vulns"`
-	NotAffected  []string  `json:"not_affected,omitempty"` // CVE IDs asserted not_affected via OpenVEX
 }
 
 // Package is an installed package, named as OSV names it.
@@ -130,7 +126,6 @@ type Request struct {
 	Priority      string   `json:"priority,omitempty"`
 	Offline       bool     `json:"offline,omitempty"`
 	ShadowEPSS    bool     `json:"shadow_epss,omitempty"`
-	VEXPath       string   `json:"vex_path,omitempty"`
 }
 
 // Result is the answer to a Request.
@@ -232,12 +227,9 @@ type VulnSummary struct {
 	VulnCount
 	// PartlyFixable is how many of the fixable ones have no fix for some of the
 	// packages or processor types they affect.
-	PartlyFixable             int                 `json:"partly_fixable,omitempty"`
-	KnownExploited            []string            `json:"known_exploited"`
-	KnownExploitedNotAffected []string            `json:"known_exploited_not_affected,omitempty"`
-	NotAffected               []string            `json:"not_affected,omitempty"`
-	NotAffectedByArch         map[string][]string `json:"not_affected_by_arch,omitempty"`
-	EPSS                      *EPSSSummary        `json:"epss,omitempty"`
+	PartlyFixable  int          `json:"partly_fixable,omitempty"`
+	KnownExploited []string     `json:"known_exploited"`
+	EPSS           *EPSSSummary `json:"epss,omitempty"`
 	// ByArch is left out when there is only one processor type.
 	ByArch map[string]VulnCount `json:"by_arch,omitempty"`
 }

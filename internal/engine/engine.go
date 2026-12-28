@@ -404,7 +404,7 @@ func Fits(i model.Image, s model.Snapshot, r model.Request, asOf time.Time) bool
 func Attacked(i model.Image, s model.Snapshot, r model.Request) bool {
 	for _, a := range r.Arch {
 		p, _ := platform(i, a)
-		if slices.ContainsFunc(activeVulns(p), func(v model.Vuln) bool { return slices.Contains(s.KEV, v.ID) }) {
+		if slices.ContainsFunc(p.Vulns, func(v model.Vuln) bool { return slices.Contains(s.KEV, v.ID) }) {
 			return true
 		}
 	}
@@ -485,7 +485,7 @@ func reject(i model.Image, s model.Snapshot, f model.Family, r model.Request, wa
 		if r.MaxSizeMB > 0 && p.SizeMB > r.MaxSizeMB {
 			return "size", fmt.Sprintf("is %.1f MB on %s", shownMB(p.SizeMB), a)
 		}
-		for _, v := range activeVulns(p) {
+		for _, v := range p.Vulns {
 			if v.Fixable && slices.Contains(s.KEV, v.ID) {
 				return "known-exploited", v.ID + " is being exploited and already has a fix"
 			}
@@ -542,7 +542,7 @@ func score(i model.Image, s model.Snapshot, archs []string, w weights, asOf time
 			}
 			b.Support = w.support * sup
 		}
-		b.Security = w.security / (1 + penalty(activeVulns(p), s.KEV)/penaltyScale)
+		b.Security = w.security / (1 + penalty(p.Vulns, s.KEV)/penaltyScale)
 		b.Packages = w.packages * clamp(1-math.Log10(max(float64(packageCount(p)), packageBaseCount)/packageBaseCount))
 		if t, err := time.Parse(dateLayout, p.Created); err == nil {
 			b.Rebuild = w.rebuild * clamp((90-days(t, asOf))/(90-14))
@@ -596,21 +596,6 @@ func packageCount(p model.Platform) int {
 	return len(p.Packages)
 }
 
-// activeVulns returns the platform's vulnerabilities excluding any marked
-// not_affected by OpenVEX.
-func activeVulns(p model.Platform) []model.Vuln {
-	if len(p.NotAffected) == 0 {
-		return p.Vulns
-	}
-	out := make([]model.Vuln, 0, len(p.Vulns))
-	for _, v := range p.Vulns {
-		if !slices.Contains(p.NotAffected, v.ID) {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
 // countVulns counts each vulnerability once. The same one can be worse, or lack
 // a fix, in only some packages or on only some processor types. How bad it is and
 // whether it has a fix are only ever read from the same place, so that a fix in
@@ -620,37 +605,11 @@ func countVulns(i model.Image, kev, archs []string) model.VulnSummary {
 	if len(archs) > 1 {
 		out.ByArch = map[string]model.VulnCount{}
 	}
-	activeIDs := map[string]bool{}
-	var excludedAll []string
-	var excludedKEV []string
-	var excludedByArch map[string][]string
 	for _, a := range archs {
 		p, _ := platform(i, a)
-		active := activeVulns(p)
-		all = append(all, active...)
-		for _, v := range active {
-			activeIDs[v.ID] = true
-		}
+		all = append(all, p.Vulns...)
 		if len(archs) > 1 {
-			out.ByArch[a], _ = count(active)
-		}
-		var archExcluded []string
-		for _, v := range p.Vulns {
-			if slices.Contains(p.NotAffected, v.ID) {
-				archExcluded = append(archExcluded, v.ID)
-				excludedAll = append(excludedAll, v.ID)
-				if slices.Contains(kev, v.ID) {
-					excludedKEV = append(excludedKEV, v.ID)
-				}
-			}
-		}
-		if len(archExcluded) > 0 && len(archs) > 1 {
-			slices.Sort(archExcluded)
-			archExcluded = slices.Compact(archExcluded)
-			if excludedByArch == nil {
-				excludedByArch = map[string][]string{}
-			}
-			excludedByArch[a] = archExcluded
+			out.ByArch[a], _ = count(p.Vulns)
 		}
 	}
 	out.VulnCount, out.PartlyFixable = count(all)
@@ -661,23 +620,6 @@ func countVulns(i model.Image, kev, archs []string) model.VulnSummary {
 	}
 	slices.Sort(out.KnownExploited)
 	out.KnownExploited = slices.Compact(out.KnownExploited)
-	// Global NotAffected only lists CVEs with no active occurrence on any
-	// requested platform; per-platform exclusions go in NotAffectedByArch.
-	for _, id := range excludedAll {
-		if !activeIDs[id] {
-			out.NotAffected = append(out.NotAffected, id)
-		}
-	}
-	slices.Sort(out.NotAffected)
-	out.NotAffected = slices.Compact(out.NotAffected)
-	for _, id := range excludedKEV {
-		if !activeIDs[id] {
-			out.KnownExploitedNotAffected = append(out.KnownExploitedNotAffected, id)
-		}
-	}
-	slices.Sort(out.KnownExploitedNotAffected)
-	out.KnownExploitedNotAffected = slices.Compact(out.KnownExploitedNotAffected)
-	out.NotAffectedByArch = excludedByArch
 	return out
 }
 
@@ -765,17 +707,6 @@ func summary(pick model.Scored, archs []string, kevRead bool) string {
 	v := pick.Vulns
 	checked := fmt.Sprintf("%s (%s)", pick.Image, strings.Join(archs, ", "))
 	if v.Total == 0 {
-		if len(v.NotAffected) > 0 {
-			noun := "vulnerabilities"
-			if len(v.NotAffected) == 1 {
-				noun = "vulnerability"
-			}
-			out := fmt.Sprintf("No active vulnerabilities remain for %s (%d %s excluded as not_affected by OpenVEX).", checked, len(v.NotAffected), noun)
-			if len(v.KnownExploitedNotAffected) > 0 {
-				out += " Known to be used in attacks (excluded as not_affected by OpenVEX): " + strings.Join(v.KnownExploitedNotAffected, ", ") + "."
-			}
-			return out
-		}
 		return "No known vulnerabilities were found in the software listed for " + checked + "."
 	}
 	noun := "vulnerabilities"
@@ -798,13 +729,7 @@ func summary(pick model.Scored, archs []string, kevRead bool) string {
 	case !kevRead:
 		return out + " Whether any are being used in attacks could not be checked."
 	case len(v.KnownExploited) > 0:
-		out += " Known to be used in attacks: " + strings.Join(v.KnownExploited, ", ") + "."
-		if len(v.KnownExploitedNotAffected) > 0 {
-			out += " Also on the known-exploited list (excluded as not_affected by OpenVEX): " + strings.Join(v.KnownExploitedNotAffected, ", ") + "."
-		}
-		return out
-	case len(v.KnownExploitedNotAffected) > 0:
-		return out + " Known to be used in attacks (excluded as not_affected by OpenVEX): " + strings.Join(v.KnownExploitedNotAffected, ", ") + "."
+		return out + " Known to be used in attacks: " + strings.Join(v.KnownExploited, ", ") + "."
 	}
 	return out + " None are known to be used in attacks."
 }
@@ -1066,12 +991,10 @@ func warnings(ranked []model.Scored, shown int, mixed bool, r model.Request) []s
 	if mixed {
 		out = append(out, "The compared images use different Linux distributions, and not all of them list vulnerabilities that have no fix, so the totals are not directly comparable. The scores are: they leave those out, unless they are being used in attacks.")
 	}
-	var glibcFallback *model.Scored
 	if strings.Contains(pick.Libc, "musl") && r.Libc == "any" {
 		instead := "ask again with libc set to glibc"
 		if n := slices.IndexFunc(ranked, func(i model.Scored) bool { return i.Libc == "glibc" && !attacked(i) }); n > 0 {
 			instead = "use " + ranked[n].Pinned + ", which uses glibc"
-			glibcFallback = &ranked[n]
 		}
 		out = append(out, "The pick uses musl, not glibc. Some prebuilt packages do not support musl; if the build fails because of that, "+instead+".")
 	}
@@ -1090,65 +1013,12 @@ func warnings(ranked []model.Scored, shown int, mixed bool, r model.Request) []s
 	if attacked(pick) {
 		out = append(out, "The pick contains a known-exploited vulnerability with no fix yet: "+strings.Join(pick.Vulns.KnownExploited, ", ")+".")
 	}
-	disclosed := map[string]bool{}
-	discloseVEX := func(i model.Scored) {
-		if disclosed[i.Image] {
-			return
-		}
-		if w := vexWarning(i, r.Arch); w != "" {
-			disclosed[i.Image] = true
-			out = append(out, w)
-		}
-	}
-	discloseVEX(pick)
 	for _, i := range ranked[1:shown] {
 		if attacked(i) {
 			out = append(out, i.Image+" was compared but is not a safe fallback. It contains a known-exploited vulnerability with no fix yet: "+strings.Join(i.Vulns.KnownExploited, ", ")+".")
 		}
-		discloseVEX(i)
-	}
-	// Also disclose any VEX exclusions on every recommended fallback (both the
-	// ordinary next step and any glibc compatibility fallback) even when
-	// max_candidates hid it from the displayed list.
-	for _, i := range ranked[1:] {
-		if !attacked(i) {
-			discloseVEX(i)
-			break
-		}
-	}
-	if glibcFallback != nil {
-		discloseVEX(*glibcFallback)
 	}
 	return out
-}
-
-func vexWarning(i model.Scored, archs []string) string {
-	var msg string
-	if len(i.Vulns.NotAffectedByArch) > 0 {
-		var parts []string
-		for _, a := range archs {
-			if ids := i.Vulns.NotAffectedByArch[a]; len(ids) > 0 {
-				parts = append(parts, fmt.Sprintf("%s: %s", a, strings.Join(ids, ", ")))
-			}
-		}
-		if len(parts) > 0 {
-			msg = fmt.Sprintf("OpenVEX excluded vulnerabilities as not_affected on %s (%s).", i.Image, strings.Join(parts, "; "))
-		}
-	} else if len(i.Vulns.NotAffected) > 0 {
-		noun := "vulnerabilities"
-		if len(i.Vulns.NotAffected) == 1 {
-			noun = "vulnerability"
-		}
-		msg = fmt.Sprintf("OpenVEX excluded %d %s as not_affected on %s (%s): %s.", len(i.Vulns.NotAffected), noun, i.Image, strings.Join(archs, ", "), strings.Join(i.Vulns.NotAffected, ", "))
-	}
-	if msg != "" && len(i.Vulns.KnownExploitedNotAffected) > 0 {
-		noun := "vulnerabilities"
-		if len(i.Vulns.KnownExploitedNotAffected) == 1 {
-			noun = "vulnerability"
-		}
-		msg += fmt.Sprintf(" Includes known-exploited %s: %s.", noun, strings.Join(i.Vulns.KnownExploitedNotAffected, ", "))
-	}
-	return msg
 }
 
 // nextSteps needs every ranked image, because the best fallback can be one that

@@ -21,7 +21,7 @@ go run ./internal/benchmark
 - **Grype noise breakdown across 2,753 findings:** **1,434** `wont-fix` (52.1%), **808** `Negligible` (29.3%), **84** `cpe-match`
 - **Fixable discrepancy root cause (`postgres:19` & `postgres:19-alpine`):**
   - 132 of the 141 OSV-only fixable findings came from a single static helper binary (`/usr/local/bin/gosu`) built with Go `stdlib@1.24.6` (66 real Go stdlib CVEs in each Postgres image that Docker's SBOM + OSV caught and Grype missed).
-  - Because `gosu` is a tiny `setuid` wrapper that does not call `net/http` or `crypto/tls`, those 66 stdlib CVEs also highlight a clear symbol-level applicability gap (addressed via OpenVEX in P3).
+  - Because `gosu` is a tiny `setuid` wrapper that does not call `net/http` or `crypto/tls`, those 66 stdlib CVEs also highlight a clear symbol-level applicability gap (see P3).
 
 ### Per-image results
 
@@ -80,8 +80,8 @@ go run ./internal/benchmark
 
 | Source | Format | Live findings | Decision |
 | --- | --- | --- | --- |
-| **OCI OpenVEX attestations** (`https://openvex.dev/ns/v0.2.0`) | In-toto OCI attestation layer | **0 of 24** Docker Official Images attach OpenVEX today (all 24 attach SPDX + SLSA provenance only) | **Implemented in `internal/live` + `internal/vex`** at zero extra network cost (read from the same attestation manifest as SPDX), ready as soon as publishers attach VEX |
-| **User-supplied OpenVEX (`--vex`)** | OpenVEX v0.2.0 JSON | Requires a digest-pinned canonical product statement (no tag-only or narrower `subcomponents`-only suppression) so exclusions apply strictly to verified builds | **Implemented via `--vex` + `internal/vex`**, always transparently reported in `vulnerabilities.not_affected` / `not_affected_by_arch` and `warnings` |
+| **OCI OpenVEX attestations** (`https://openvex.dev/ns/v0.2.0`) | In-toto OCI attestation layer | **0 of 24** Docker Official Images attach OpenVEX today (all 24 attach SPDX + SLSA provenance only) | **Not adopted.** There is nothing to read yet, and an unsigned statement could hide a real vulnerability |
+| **User-supplied OpenVEX** | OpenVEX v0.2.0 JSON | Would need a statement pinned to the exact digest, rewritten after every rebuild | **Not adopted** |
 | **Canonical Ubuntu VEX** (`security-metadata.canonical.com/vex/`) | 88.2 MB monolithic `vex-all.tar.xz` | No per-CVE/per-image API; Ubuntu OSV advisories already give 100% recall & 100% severity agreement on `eclipse-temurin:25-jre-noble` | **Do not bundle or download** (preserves zero-DB design) |
 | **Debian Security Tracker** | Embedded in OSV (`ecosystem_specific.urgency`) | Keyed by source package (`perl`, `sqlite3`), so it cannot distinguish `perl-base` vs `perl-modules` or `libsqlite3-0` vs `sqlite3` CLI | Keep existing OSV integration (already achieves 98.3–99.3% severity agreement with Grype) |
 | **Alpine `secdb`** | No unfixed VEX | Grype's 58 unfixed Alpine findings are 98% `cpe-match` (57/58) | Keep current fixable-only cross-distro scoring rule |

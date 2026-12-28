@@ -856,9 +856,6 @@ func shadowEPSSPick(imgs []model.Image, cycles []model.Cycle, kev []string, scor
 		}
 		states := map[stateKey]string{}
 		for _, v := range p.Vulns {
-			if slices.Contains(p.NotAffected, v.ID) {
-				continue
-			}
 			k := stateKey{id: v.ID, fixable: v.Fixable}
 			if old, seen := states[k]; !seen || severityRank[v.Severity] > severityRank[old] {
 				states[k] = v.Severity

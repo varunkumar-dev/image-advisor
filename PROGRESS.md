@@ -15,7 +15,7 @@ What is done, what is not, and how the results compare with Trivy.
   - **P0:** Separated deduplicated installed package counts (`PackageCount`, filtering out Docker Scout synthetic source entries across both `arch=`-tagged and `GENERATED_FROM`-only SBOMs, bundled `pip/_vendor` libraries, Rocky RPM doubles, and Ubuntu Pro copies) from OSV lookup packages; added Linux OS EOL to support scoring, narrowed the tiebreaker, and promoted Debian `high` urgency to `CRITICAL` when CVSS >= 9.0.
   - **P1:** Added a repeatable fixed-digest benchmark harness (`go run ./internal/benchmark`) with 24 pinned builds across 11 families (`testdata/benchmark-digests.json`). Results against Grype (`docs/benchmark-2026-12-28.md`, `security` priority): 97.2% overall recall (99.5% Debian/Ubuntu, 60.6% Alpine), 98.0% overall severity agreement (99.0% Debian/Ubuntu, 72.0% Alpine), 11/11 family pick parity.
   - **P2:** Added FIRST EPSS shadow-mode enrichment (`internal/epss`, `--epss` CLI flag). Confirmed 88.3% of unfixed CVEs sit below 1% EPSS, while old `unimportant` CVEs like `CVE-2011-3389` (73.6% EPSS) confirm EPSS must stay shadow-only without applicability filtering.
-  - **P3:** Evaluated public VEX sources (0/24 Docker Official Images attach OpenVEX attestations today; Canonical's VEX is an 88 MB tarball) and added zero-infra OpenVEX v0.2.0 support (`internal/vex`, OCI attestation reader in `internal/live`, and transparent `--vex` CLI flag).
+  - **P3:** Looked into VEX, files in which a publisher says that a vulnerability doesn't affect its product, and left it out. None of the 24 benchmark images has one, Canonical's is a single 88 MB download, and a wrong statement could hide a real vulnerability.
 
 ## Not done
 

@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"slices"
 	"strings"
 	"testing"
 
@@ -19,36 +18,6 @@ func TestReviewWhyWithRoundedComponents(t *testing.T) {
 		}
 		prev = curr
 		prev.Tag = "a"
-	}
-}
-
-func TestReviewMultiArchVEX(t *testing.T) {
-	id := "CVE-2026-1111"
-	i := small("img", nil)
-	i.Platforms[0].Vulns = []model.Vuln{{ID: id, Severity: "HIGH"}}
-	b := i.Platforms[0]
-	b.Arch = "arm64"
-	b.Digest = "sha256:arm64"
-	b.NotAffected = []string{id}
-	i.Platforms = append(i.Platforms, b)
-	s := snap(i)
-	s.KEV = []string{id}
-	res := run(t, s, model.Request{Arch: []string{"amd64", "arm64"}})
-	if !slices.Contains(res.Pick.Vulns.KnownExploited, id) || slices.Contains(res.Pick.Vulns.NotAffected, id) {
-		t.Errorf("a finding active on amd64 cannot be globally excluded: %+v", res.Pick.Vulns)
-	}
-}
-
-func TestReviewFallbackVEXWarning(t *testing.T) {
-	id := "CVE-2026-1111"
-	a, b := small("a", nil), small("b", nil)
-	b.Platforms[0].Vulns = []model.Vuln{{ID: id, Severity: "HIGH", Fixable: true}}
-	b.Platforms[0].NotAffected = []string{id}
-	s := snap(a, b)
-	s.KEV = []string{id}
-	res := run(t, s, model.Request{MaxCandidates: 1})
-	if strings.Contains(strings.Join(res.NextSteps, " "), b.Pinned()) && !strings.Contains(strings.Join(res.Warnings, " "), id) {
-		t.Errorf("fallback relies on a VEX exclusion with no warning: %v", res.NextSteps)
 	}
 }
 

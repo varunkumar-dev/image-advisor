@@ -161,7 +161,6 @@ func recommend(ctx context.Context, args []string, out io.Writer) error {
 	f.StringVar(&r.Priority, "priority", "security", "security, balanced or size")
 	f.BoolVar(&r.Offline, "offline", false, "use only what earlier requests saved")
 	f.BoolVar(&r.ShadowEPSS, "epss", false, "include shadow-mode FIRST EPSS scores (does not affect ranking)")
-	f.StringVar(&r.VEXPath, "vex", "", "path to an OpenVEX JSON document marking inapplicable vulnerabilities")
 	asJSON := f.Bool("json", false, "print the full answer as JSON")
 	if err := parse(f, args); err != nil {
 		return err

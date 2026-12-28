@@ -27,7 +27,6 @@ import (
 	"github.com/varunkumar-dev/image-advisor/internal/official"
 	"github.com/varunkumar-dev/image-advisor/internal/osv"
 	"github.com/varunkumar-dev/image-advisor/internal/sbom"
-	"github.com/varunkumar-dev/image-advisor/internal/vex"
 )
 
 const (
@@ -245,14 +244,13 @@ func (c *Client) Digest(ctx context.Context, repo, tag string) (string, cache.In
 type Contents struct {
 	Platform model.Platform
 	sbom.Contents
-	VEX []vex.Document `json:"vex,omitempty"`
 }
 
 // Contents describes one platform of an image. It never changes for a digest,
 // so it is looked up once. The number in the key goes up when sbom.Parse or what
 // is kept changes, so that data saved the old way is not used.
 func (c *Client) Contents(ctx context.Context, repo, digest, arch string) (Contents, error) {
-	p, _, err := saved(ctx, c.Cache, "contents/10/"+repo+"@"+digest+"/"+arch, cache.Forever, func(ctx context.Context) (Contents, error) {
+	p, _, err := saved(ctx, c.Cache, "contents/11/"+repo+"@"+digest+"/"+arch, cache.Forever, func(ctx context.Context) (Contents, error) {
 		var p Contents
 		var err error
 		for _, m := range c.Mirrors {
@@ -279,8 +277,7 @@ func (c *Client) contents(ctx context.Context, repo, digest, arch string) (Conte
 	if err != nil {
 		return p, err
 	}
-	var image v1.Hash
-	var records []v1.Hash
+	var image, record v1.Hash
 	for _, m := range list.Manifests {
 		if m.Platform != nil && m.Platform.OS == "linux" && m.Platform.Architecture == arch {
 			image = m.Digest
@@ -292,32 +289,18 @@ func (c *Client) contents(ctx context.Context, repo, digest, arch string) (Conte
 	}
 	for _, m := range list.Manifests {
 		if m.Annotations["vnd.docker.reference.digest"] == image.String() {
-			if !slices.Contains(records, m.Digest) {
-				records = append(records, m.Digest)
-			}
+			record = m.Digest
 		}
 	}
-	// Sort matching attestation manifests by digest so SPDX selection and VEX
-	// collection are deterministic regardless of registry manifest order.
-	slices.SortFunc(records, func(a, b v1.Hash) int { return strings.Compare(a.String(), b.String()) })
 
 	// The list is read alongside the image's own details, to save time.
 	var doc []byte
-	var vexDocs []vex.Document
 	var docErr error
 	docRead := make(chan struct{})
 	go func() {
 		defer close(docRead)
-		for _, rec := range records {
-			spdx, vdocs, err := published(idx, rec, image)
-			if err != nil {
-				docErr = err
-				return
-			}
-			if doc == nil && spdx != nil {
-				doc = spdx
-			}
-			vexDocs = append(vexDocs, vdocs...)
+		if record.Hex != "" {
+			doc, docErr = published(idx, record, image)
 		}
 	}()
 
@@ -348,91 +331,50 @@ func (c *Client) contents(ctx context.Context, repo, digest, arch string) (Conte
 		}
 	}
 	p.Contents, err = sbom.Parse(doc)
-	p.VEX = vexDocs
 	return p, err
 }
 
-// published returns the SPDX contents list and any valid OpenVEX attestations
-// Docker attached to an image, or nil when there are none or they are about
-// other images. I/O read errors are always returned so incomplete results are
-// never cached.
-func published(idx v1.ImageIndex, record, image v1.Hash) ([]byte, []vex.Document, error) {
+// published returns the contents list Docker attached to an image, or nil when
+// there is none or it says that it is about other images.
+func published(idx v1.ImageIndex, record, image v1.Hash) ([]byte, error) {
 	im, err := idx.Image(record)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	mf, err := im.Manifest()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	var spdxDoc []byte
-	var vexDocs []vex.Document
 	for _, l := range mf.Layers {
-		pt := l.Annotations["in-toto.io/predicate-type"]
-		if pt != "https://spdx.dev/Document" && pt != vex.PredicateType {
+		if l.Annotations["in-toto.io/predicate-type"] != "https://spdx.dev/Document" {
 			continue
 		}
 		layer, err := im.LayerByDigest(l.Digest)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		r, err := layer.Compressed()
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		raw, readErr := io.ReadAll(io.LimitReader(r, maxSBOM))
-		closeErr := r.Close()
-		if readErr != nil {
-			return nil, nil, fmt.Errorf("read attestation: %w", readErr)
-		}
-		if closeErr != nil {
-			return nil, nil, fmt.Errorf("read attestation: %w", closeErr)
-		}
+		defer r.Close()
 		var doc struct {
-			Type          string `json:"_type"`
-			PredicateType string `json:"predicateType"`
-			Subject       []struct {
-				Digest map[string]string `json:"digest"`
-			} `json:"subject"`
-			Predicate json.RawMessage `json:"predicate"`
-		}
-		if err := json.Unmarshal(raw, &doc); err != nil {
-			if pt == vex.PredicateType {
-				continue // ignore malformed optional VEX JSON (I/O errors returned above)
+			Subject []struct {
+				Digest map[string]string
 			}
-			return nil, nil, fmt.Errorf("read contents list: %w", err)
+			Predicate json.RawMessage
 		}
-		about := func(s struct {
-			Digest map[string]string `json:"digest"`
-		}) bool {
-			return s.Digest[image.Algorithm] == image.Hex
+		if err := json.NewDecoder(io.LimitReader(r, maxSBOM)).Decode(&doc); err != nil {
+			return nil, fmt.Errorf("read contents list: %w", err)
 		}
-		if pt == "https://spdx.dev/Document" {
-			// Some SPDX lists name no image. The index still says which one they are for.
-			if len(doc.Subject) > 0 && !slices.ContainsFunc(doc.Subject, about) {
-				continue
-			}
-			if spdxDoc == nil {
-				spdxDoc = doc.Predicate
-			}
-			continue
+		// Some lists name no image. The index still says which one they are for.
+		about := func(s struct{ Digest map[string]string }) bool { return s.Digest[image.Algorithm] == image.Hex }
+		if len(doc.Subject) > 0 && !slices.ContainsFunc(doc.Subject, about) {
+			return nil, nil
 		}
-		// OpenVEX attestations require a valid in-toto statement envelope, a
-		// matching inner predicateType, and an explicit subject matching image.
-		if doc.Type != "https://in-toto.io/Statement/v1" && doc.Type != "https://in-toto.io/Statement/v0.1" {
-			continue
-		}
-		if doc.PredicateType != vex.PredicateType {
-			continue
-		}
-		if len(doc.Subject) == 0 || !slices.ContainsFunc(doc.Subject, about) {
-			continue
-		}
-		if vd, err := vex.Parse(doc.Predicate); err == nil {
-			vexDocs = append(vexDocs, vd)
-		}
+		return doc.Predicate, nil
 	}
-	return spdxDoc, vexDocs, nil
+	return nil, nil
 }
 
 // created is the build date, or "" when the image hides it behind a fixed one.

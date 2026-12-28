@@ -2,9 +2,6 @@ package advisor
 
 import (
 	"context"
-	"fmt"
-	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -21,10 +18,6 @@ func (s reviewData) EPSS(context.Context, []string) (map[string]epss.Score, cach
 	return map[string]epss.Score{"CVE-2026-1000": {EPSS: 0.4}}, cache.Info{At: now.Add(-8 * 24 * time.Hour), Stale: true}, nil
 }
 
-func (s reviewData) KEV(context.Context) ([]string, cache.Info, error) {
-	return []string{"CVE-2026-1000"}, cache.Info{At: now}, nil
-}
-
 func TestReviewStaleEPSSIsOptional(t *testing.T) {
 	c := livetest.New(t).Client(t.TempDir())
 	a := advise(struct {
@@ -35,32 +28,6 @@ func TestReviewStaleEPSSIsOptional(t *testing.T) {
 		res, err := a.Recommend(ctx, model.Request{Family: "python", ShadowEPSS: flag})
 		if err != nil || res.Pick == nil {
 			t.Errorf("epss=%v pick=%v error=%v", flag, res.Pick != nil, err)
-		}
-	}
-}
-
-func TestReviewVEXRequiresBuildIdentity(t *testing.T) {
-	c := livetest.New(t).Client(t.TempDir())
-	a := advise(reviewData{c})
-	req := model.Request{Family: "python", Libc: "glibc"}
-	res, err := a.Recommend(ctx, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Pick != nil || !strings.HasPrefix(reason(res, "python:3.13-slim"), "known-exploited:") {
-		t.Fatalf("fixture: expected KEV rejection, got %+v", res)
-	}
-	for _, p := range []string{"registry.example.org/other/python:3.13-slim", "python:3.13-slim"} {
-		path := t.TempDir() + "/vex.json"
-		if err := os.WriteFile(path, []byte(fmt.Sprintf(`{"@context":"https://openvex.dev/ns/v0.2.0","@id":"https://example.org/1","timestamp":"2026-12-21T00:00:00Z","author":"test","version":1,"statements":[{"products":[{"@id":%q}],"vulnerability":{"name":"CVE-2026-1000"},"status":"not_affected","justification":"vulnerable_code_not_present"}]}`, p)), 0600); err != nil {
-			t.Fatal(err)
-		}
-		req.VEXPath = path
-		// A different repository or a mutable tag alone cannot establish
-		// applicability for this digest, especially for a fixable KEV.
-		rr, err := a.Recommend(ctx, req)
-		if err == nil && rr.Pick != nil {
-			t.Errorf("assertion for %s allowed %s with a fixable KEV", p, rr.Pick.Pinned)
 		}
 	}
 }
