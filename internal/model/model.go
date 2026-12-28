@@ -84,6 +84,7 @@ type Platform struct {
 	Digest       string    `json:"digest"`
 	SizeMB       float64   `json:"size_mb"` // compressed download, to the byte
 	Created      string    `json:"created"` // YYYY-MM-DD
+	OSEOL        string    `json:"os_eol,omitempty"`
 	PackageCount int       `json:"package_count,omitempty"`
 	Packages     []Package `json:"packages"`
 	Vulns        []Vuln    `json:"vulns"`
@@ -226,10 +227,11 @@ type VulnSummary struct {
 	VulnCount
 	// PartlyFixable is how many of the fixable ones have no fix for some of the
 	// packages or processor types they affect.
-	PartlyFixable  int          `json:"partly_fixable,omitempty"`
-	KnownExploited []string     `json:"known_exploited"`
-	NotAffected    []string     `json:"not_affected,omitempty"`
-	EPSS           *EPSSSummary `json:"epss,omitempty"`
+	PartlyFixable     int                 `json:"partly_fixable,omitempty"`
+	KnownExploited    []string            `json:"known_exploited"`
+	NotAffected       []string            `json:"not_affected,omitempty"`
+	NotAffectedByArch map[string][]string `json:"not_affected_by_arch,omitempty"`
+	EPSS              *EPSSSummary        `json:"epss,omitempty"`
 	// ByArch is left out when there is only one processor type.
 	ByArch map[string]VulnCount `json:"by_arch,omitempty"`
 }

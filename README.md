@@ -162,7 +162,7 @@ Only `--family` is required. AI coding agents have the same options, written wit
 | `--use-case` | | What the image is for. It's only repeated in the answer |
 | `--offline` | off | Use only what earlier requests saved |
 | `--epss` | off | Attach shadow-mode FIRST EPSS exploit probabilities (CLI only; does not affect scores or ranking) |
-| `--vex` | | Path to an OpenVEX v0.2.0 JSON file marking inapplicable vulnerabilities as `not_affected` (CLI only; always reported in `not_affected` and warnings) |
+| `--vex` | | Path to an OpenVEX v0.2.0 JSON file marking inapplicable vulnerabilities as `not_affected` for digest-pinned official builds (CLI only; always reported in `not_affected` and warnings) |
 | `--json` | off | Print the full answer as JSON. Command line only |
 
 Some common names work as shortcuts for `--family`:
@@ -251,7 +251,7 @@ Docker publishes a list of contents with about three quarters of the images. For
 
 ## How accurate it is
 
-On 28 December 2026 we benchmarked the current scoring pipeline against [Grype](https://github.com/anchore/grype) on 24 fixed `amd64` digests across 11 official image families (`go run ./internal/benchmark`; see [docs/benchmark-2026-12-28.md](docs/benchmark-2026-12-28.md)). Permanent-ID recall was **97.2%**, severity agreement on shared CVEs rose to **98.0%** (98.3%–100% on Debian and Ubuntu), and OSV vs. Grype agreed on the winning image in **11 of 11 families**.
+On 28 December 2026 we benchmarked the current `security`-priority pipeline against [Grype](https://github.com/anchore/grype) on 24 fixed `amd64` digests across 11 official image families (`go run ./internal/benchmark`; see [docs/benchmark-2026-12-28.md](docs/benchmark-2026-12-28.md)). Permanent-ID recall was **97.2%** overall (**99.5%** on Debian/Ubuntu, **60.6%** on Alpine due to Grype CPE matches), severity agreement on shared CVEs was **98.0%** overall (**99.0%** on Debian/Ubuntu, **72.0%** on Alpine), and OSV vs. Grype agreed on the winning image in **11 of 11 families**.
 
 Earlier, on 24 December 2026, we compared it with a full [Trivy](https://github.com/aquasecurity/trivy) scan of 169 images from across the Official Images (97.6% permanent-ID recall; 98.9% on 32 Ubuntu images after the 25 December fix).
 

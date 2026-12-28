@@ -10,11 +10,11 @@ go run ./internal/benchmark
 
 ## P1: Fixed-Digest Benchmark vs. Grype (`v0.124.0`, DB `v6.1.11`)
 
-### Aggregate metrics (24 images, 11 families)
+### Aggregate metrics (24 images, 11 families, default `security` priority)
 
-- **Permanent-ID recall (excluding Debian `TEMP-*`):** **97.2%** (`2,676 / 2,753`)
-- **Severity agreement on shared CVEs:** **98.0%** (`2,622 / 2,676`), including **98.3%–100.0%** across every Debian and Ubuntu image after normalizing Debian's `high` urgency ceiling against CVSS `>= 9.0`
-- **Family pick parity (`OSV fixable` vs. `Grype fixable`):** **11 / 11 (100%)** identical picks
+- **Permanent-ID recall (excluding Debian `TEMP-*`):** **97.2%** (`2,676 / 2,753`) — **Debian/Ubuntu:** **99.5%** (`2,576 / 2,588`); **Alpine:** **60.6%** (`100 / 165`, where 57 of the 65 Grype-only Alpine entries are `cpe-match`)
+- **Severity agreement on shared CVEs:** **98.0%** (`2,622 / 2,676`) — **Debian/Ubuntu:** **99.0%** (`2,550 / 2,576`) after normalizing Debian's `high` urgency ceiling against CVSS `>= 9.0`; **Alpine:** **72.0%** (`72 / 100`)
+- **Family pick parity (`OSV fixable` vs. `Grype fixable`, `security` priority):** **11 / 11 (100%)** identical picks *(note: agreement with another scanner validates OSV parity, not real-world applicability or the `balanced`/`size` presets)*
 - **Unfixed CVE asymmetry:**
   - Alpine: **OSV = 1** vs. **Grype = 58** (57 of Grype's Alpine findings are `cpe-match`)
   - Debian/Ubuntu: **OSV = 2,560** vs. **Grype = 2,531**
@@ -81,7 +81,7 @@ go run ./internal/benchmark
 | Source | Format | Live findings | Decision |
 | --- | --- | --- | --- |
 | **OCI OpenVEX attestations** (`https://openvex.dev/ns/v0.2.0`) | In-toto OCI attestation layer | **0 of 24** Docker Official Images attach OpenVEX today (all 24 attach SPDX + SLSA provenance only) | **Implemented in `internal/live` + `internal/vex`** at zero extra network cost (read from the same attestation manifest as SPDX), ready as soon as publishers attach VEX |
-| **User-supplied OpenVEX (`--vex`)** | OpenVEX v0.2.0 JSON | Directly addresses verified inapplicable CVEs (e.g., `CVE-2026-119586` sqlite3 CLI in `python:3.15-slim`, or unreachable Go stdlib CVEs in `postgres`'s `gosu`) | **Implemented via `--vex` + `internal/vex`**, always transparently reported in `vulnerabilities.not_affected` and `warnings` |
+| **User-supplied OpenVEX (`--vex`)** | OpenVEX v0.2.0 JSON | Requires a digest-pinned canonical product statement (no tag-only or narrower `subcomponents`-only suppression) so exclusions apply strictly to verified builds | **Implemented via `--vex` + `internal/vex`**, always transparently reported in `vulnerabilities.not_affected` / `not_affected_by_arch` and `warnings` |
 | **Canonical Ubuntu VEX** (`security-metadata.canonical.com/vex/`) | 88.2 MB monolithic `vex-all.tar.xz` | No per-CVE/per-image API; Ubuntu OSV advisories already give 100% recall & 100% severity agreement on `eclipse-temurin:25-jre-noble` | **Do not bundle or download** (preserves zero-DB design) |
 | **Debian Security Tracker** | Embedded in OSV (`ecosystem_specific.urgency`) | Keyed by source package (`perl`, `sqlite3`), so it cannot distinguish `perl-base` vs `perl-modules` or `libsqlite3-0` vs `sqlite3` CLI | Keep existing OSV integration (already achieves 98.3–99.3% severity agreement with Grype) |
 | **Alpine `secdb`** | No unfixed VEX | Grype's 58 unfixed Alpine findings are 98% `cpe-match` (57/58) | Keep current fixable-only cross-distro scoring rule |

@@ -968,7 +968,16 @@ func TestVEXNotAffected(t *testing.T) {
 	if res.Pick.Vulns.Total != 1 || res.Pick.Vulns.Fixable != 0 || !slices.Equal(res.Pick.Vulns.NotAffected, []string{"CVE-2026-1"}) {
 		t.Fatalf("unexpected vulns: %+v", res.Pick.Vulns)
 	}
-	if !strings.Contains(strings.Join(res.Warnings, "\n"), "OpenVEX excluded 1 vulnerabilities as not_affected on python:x: CVE-2026-1.") {
+	if !strings.Contains(strings.Join(res.Warnings, "\n"), "OpenVEX excluded 1 vulnerability as not_affected on python:x (amd64): CVE-2026-1.") {
 		t.Fatalf("missing VEX warning: %v", res.Warnings)
+	}
+	// When VEX hides every vulnerability, Summary must not claim "No known vulnerabilities were found".
+	only := small("only", func(i *model.Image) {
+		i.Platforms[0].Vulns = []model.Vuln{{ID: "CVE-2026-1", Severity: "HIGH", Fixable: true}}
+		i.Platforms[0].NotAffected = []string{"CVE-2026-1"}
+	})
+	res = run(t, snap(only), model.Request{})
+	if strings.Contains(res.Summary, "No known vulnerabilities were found") || !strings.Contains(res.Summary, "1 vulnerability excluded as not_affected by OpenVEX") {
+		t.Fatalf("unexpected summary: %q", res.Summary)
 	}
 }

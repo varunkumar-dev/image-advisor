@@ -631,8 +631,12 @@ func TestEPSSShadowModeDoesNotChangeRanking(t *testing.T) {
 
 func TestLocalVEXFile(t *testing.T) {
 	c := livetest.New(t).Client(t.TempDir())
+	digest, _, err := c.Digest(ctx, "python", "3.13-slim")
+	if err != nil {
+		t.Fatal(err)
+	}
 	vexPath := filepath.Join(t.TempDir(), "app.vex.json")
-	doc := `{
+	doc := fmt.Sprintf(`{
 		"@context": "https://openvex.dev/ns/v0.2.0",
 		"@id": "https://example.org/vex/local",
 		"author": "test",
@@ -640,11 +644,11 @@ func TestLocalVEXFile(t *testing.T) {
 		"version": 1,
 		"statements": [{
 			"vulnerability": {"name": "CVE-2026-1000"},
-			"products": [{"@id": "python:3.13-slim"}],
+			"products": [{"@id": "pkg:oci/python@%s"}],
 			"status": "not_affected",
 			"justification": "vulnerable_code_not_present"
 		}]
-	}`
+	}`, digest)
 	if err := os.WriteFile(vexPath, []byte(doc), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -655,7 +659,10 @@ func TestLocalVEXFile(t *testing.T) {
 	if res.Pick.Vulns.Total != 0 || !slices.Equal(res.Pick.Vulns.NotAffected, []string{"CVE-2026-1000"}) {
 		t.Fatalf("VEX did not suppress CVE-2026-1000 cleanly: %+v", res.Pick.Vulns)
 	}
-	if !strings.Contains(strings.Join(res.Warnings, "\n"), "OpenVEX excluded 1 vulnerabilities") {
+	if !strings.Contains(res.Summary, "excluded as not_affected by OpenVEX") {
+		t.Fatalf("summary misleadingly hid VEX exclusion: %q", res.Summary)
+	}
+	if !strings.Contains(strings.Join(res.Warnings, "\n"), "OpenVEX excluded 1 vulnerability") {
 		t.Fatalf("missing transparent VEX warning: %v", res.Warnings)
 	}
 	if _, err := advise(c).Recommend(ctx, model.Request{Family: "python", VEXPath: filepath.Join(t.TempDir(), "missing.json")}); err == nil {

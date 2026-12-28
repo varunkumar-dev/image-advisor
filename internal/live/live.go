@@ -338,8 +338,10 @@ func (c *Client) contents(ctx context.Context, repo, digest, arch string) (Conte
 	return p, err
 }
 
-// published returns the SPDX contents list and any OpenVEX attestations Docker
-// attached to an image, or nil when there are none or they are about other images.
+// published returns the SPDX contents list and any valid OpenVEX attestations
+// Docker attached to an image, or nil when there are none or they are about
+// other images. I/O read errors are always returned so incomplete results are
+// never cached.
 func published(idx v1.ImageIndex, record, image v1.Hash) ([]byte, []vex.Document, error) {
 	im, err := idx.Image(record)
 	if err != nil {
@@ -364,31 +366,56 @@ func published(idx v1.ImageIndex, record, image v1.Hash) ([]byte, []vex.Document
 		if err != nil {
 			return nil, nil, err
 		}
-		var doc struct {
-			Subject []struct {
-				Digest map[string]string
-			}
-			Predicate json.RawMessage
+		raw, readErr := io.ReadAll(io.LimitReader(r, maxSBOM))
+		closeErr := r.Close()
+		if readErr != nil {
+			return nil, nil, fmt.Errorf("read attestation: %w", readErr)
 		}
-		err = json.NewDecoder(io.LimitReader(r, maxSBOM)).Decode(&doc)
-		r.Close()
-		if err != nil {
+		if closeErr != nil {
+			return nil, nil, fmt.Errorf("read attestation: %w", closeErr)
+		}
+		var doc struct {
+			Type          string `json:"_type"`
+			PredicateType string `json:"predicateType"`
+			Subject       []struct {
+				Digest map[string]string `json:"digest"`
+			} `json:"subject"`
+			Predicate json.RawMessage `json:"predicate"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
 			if pt == vex.PredicateType {
-				continue // ignore malformed optional VEX attestation
+				continue // ignore malformed optional VEX JSON (I/O errors returned above)
 			}
 			return nil, nil, fmt.Errorf("read contents list: %w", err)
 		}
-		// Some lists name no image. The index still says which one they are for.
-		about := func(s struct{ Digest map[string]string }) bool { return s.Digest[image.Algorithm] == image.Hex }
-		if len(doc.Subject) > 0 && !slices.ContainsFunc(doc.Subject, about) {
+		about := func(s struct {
+			Digest map[string]string `json:"digest"`
+		}) bool {
+			return s.Digest[image.Algorithm] == image.Hex
+		}
+		if pt == "https://spdx.dev/Document" {
+			// Some SPDX lists name no image. The index still says which one they are for.
+			if len(doc.Subject) > 0 && !slices.ContainsFunc(doc.Subject, about) {
+				continue
+			}
+			if spdxDoc == nil {
+				spdxDoc = doc.Predicate
+			}
 			continue
 		}
-		if pt == "https://spdx.dev/Document" && spdxDoc == nil {
-			spdxDoc = doc.Predicate
-		} else if pt == vex.PredicateType {
-			if vd, err := vex.Parse(doc.Predicate); err == nil {
-				vexDocs = append(vexDocs, vd)
-			}
+		// OpenVEX attestations require a valid in-toto statement envelope, a
+		// matching inner predicateType, and an explicit subject matching image.
+		if doc.Type != "https://in-toto.io/Statement/v1" && doc.Type != "https://in-toto.io/Statement/v0.1" {
+			continue
+		}
+		if doc.PredicateType != vex.PredicateType {
+			continue
+		}
+		if len(doc.Subject) == 0 || !slices.ContainsFunc(doc.Subject, about) {
+			continue
+		}
+		if vd, err := vex.Parse(doc.Predicate); err == nil {
+			vexDocs = append(vexDocs, vd)
 		}
 	}
 	return spdxDoc, vexDocs, nil

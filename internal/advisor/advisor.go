@@ -130,7 +130,7 @@ func (a *Advisor) Recommend(ctx context.Context, req model.Request) (model.Resul
 		return res, err
 	}
 	if r.ShadowEPSS && res.Pick != nil {
-		if note := a.attachEPSS(ctx, s, r.Arch, &res, ev); note != "" {
+		if note := a.attachEPSS(ctx, s, r, &res, ev, now); note != "" {
 			notes = append(notes, note)
 		}
 	}
@@ -473,6 +473,12 @@ func (a *Advisor) fill(ctx context.Context, img *model.Image, archs []string, su
 		img.Platforms[n] = c.Platform
 		img.Platforms[n].PackageCount = c.PackageCount
 		img.Platforms[n].Packages = c.Packages
+		systems, versions, libcs = append(systems, c.OS), append(versions, c.OSVersion), append(libcs, c.Libc)
+		img.HasShell = img.HasShell && c.HasShell
+		line := official.Line(c.OSVersion, support[distributions[c.OS]])
+		img.Platforms[n].OSEOL = line.EOL
+		eols = append(eols, line.EOL)
+		img.OSEnded = img.OSEnded || line.Over(asOf.Format("2006-01-02"))
 		if len(c.VEX) > 0 || len(localVEX) > 0 {
 			docs := append(slices.Clone(c.VEX), localVEX...)
 			if len(c.VEX) > 0 {
@@ -481,15 +487,11 @@ func (a *Advisor) fill(ctx context.Context, img *model.Image, archs []string, su
 			img.Platforms[n].NotAffected = vex.NotAffected(docs, vex.Target{
 				Repo:           img.Repo,
 				Tag:            img.Tag,
+				Arch:           p.Arch,
 				IndexDigest:    digest,
 				PlatformDigest: c.Platform.Digest,
 			})
 		}
-		systems, versions, libcs = append(systems, c.OS), append(versions, c.OSVersion), append(libcs, c.Libc)
-		img.HasShell = img.HasShell && c.HasShell
-		line := official.Line(c.OSVersion, support[distributions[c.OS]])
-		eols = append(eols, line.EOL)
-		img.OSEnded = img.OSEnded || line.Over(asOf.Format("2006-01-02"))
 	}
 	img.OS, img.OSVersion, img.Libc = each(systems), each(versions), each(libcs)
 	img.OSEOL = slices.Min(eols) // an unknown date is empty, and stays
@@ -504,8 +506,9 @@ func each(values []string) string {
 }
 
 // attachEPSS enriches ranked images with shadow-mode FIRST EPSS summaries after
-// ranking has finished. Failures never block or alter a recommendation.
-func (a *Advisor) attachEPSS(ctx context.Context, s model.Snapshot, archs []string, res *model.Result, ev *evidence) string {
+// ranking has finished. Optional shadow telemetry is isolated from mandatory
+// freshness checks so EPSS failures or stale caches never block an answer.
+func (a *Advisor) attachEPSS(ctx context.Context, s model.Snapshot, r model.Request, res *model.Result, ev *evidence, now time.Time) string {
 	src, ok := a.Source.(EPSSSource)
 	if !ok {
 		return ""
@@ -514,7 +517,7 @@ func (a *Advisor) attachEPSS(ctx context.Context, s model.Snapshot, archs []stri
 	for _, img := range s.Images {
 		var vs []model.Vuln
 		for _, p := range img.Platforms {
-			if slices.Contains(archs, p.Arch) {
+			if slices.Contains(r.Arch, p.Arch) {
 				for _, v := range p.Vulns {
 					if !slices.Contains(p.NotAffected, v.ID) {
 						vs = append(vs, v)
@@ -546,8 +549,19 @@ func (a *Advisor) attachEPSS(ctx context.Context, s model.Snapshot, archs []stri
 	if err != nil {
 		return "FIRST EPSS could not be reached; shadow EPSS data was omitted."
 	}
+	if !r.Offline && info.Stale && !info.At.IsZero() && now.Sub(info.At) > refuseAge {
+		return fmt.Sprintf("FIRST EPSS could not be reached and its saved data from %s is more than 7 days old; shadow EPSS data was omitted.", info.At.UTC().Format("2006-01-02 15:04 UTC"))
+	}
+	var note string
+	if !r.Offline && info.Stale && !info.At.IsZero() {
+		note = fmt.Sprintf("FIRST EPSS could not be reached, so saved shadow EPSS data from %s was used.", info.At.UTC().Format("2006-01-02 15:04 UTC"))
+	}
+	// Record FIRST EPSS as a used source without putting optional shadow data
+	// into the mandatory staleness refusal set.
 	if !info.At.IsZero() {
-		ev.add("FIRST EPSS", info)
+		ev.mu.Lock()
+		ev.used["FIRST EPSS"] = true
+		ev.mu.Unlock()
 	}
 	summarize := func(sc *model.Scored) {
 		sc.Vulns.EPSS = summarizeEPSS(byImage[sc.Image], scores)
@@ -559,7 +573,7 @@ func (a *Advisor) attachEPSS(ctx context.Context, s model.Snapshot, archs []stri
 	for i := range res.OtherCompared {
 		summarize(&res.OtherCompared[i])
 	}
-	return ""
+	return note
 }
 
 func summarizeEPSS(vulns []model.Vuln, scores map[string]epss.Score) *model.EPSSSummary {

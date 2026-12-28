@@ -501,16 +501,14 @@ func reject(i model.Image, s model.Snapshot, f model.Family, r model.Request, wa
 func score(i model.Image, s model.Snapshot, archs []string, w weights, asOf time.Time) model.Scored {
 	out := model.Scored{Image: i.Ref(), Pinned: i.Pinned(), Version: most(i.Patch, i.Version), Variant: variantName(i.Variant), OS: i.OS + " " + i.OSVersion, Libc: i.Libc, HasShell: i.HasShell, OSSupported: i.OSEOL}
 	shared := model.Breakdown{}
+	rtSup, hasRuntimeSupport := 0.0, false
 	if c, ok := cycleOf(s.Families[i.Family], i.Version); ok {
 		out.Supported = c.EOL
 		if t, err := time.Parse(dateLayout, c.EOL); err == nil {
-			sup := clamp(days(asOf, t) / 30.4 / 24)
-			if osEOL, err := time.Parse(dateLayout, i.OSEOL); err == nil {
-				sup = min(sup, clamp(days(asOf, osEOL)/30.4/12))
-			}
-			shared.Support = w.support * sup
+			rtSup, hasRuntimeSupport = clamp(days(asOf, t)/30.4/24), true
 		}
 	}
+	hasPlatformOSEOL := slices.ContainsFunc(i.Platforms, func(pl model.Platform) bool { return pl.OSEOL != "" })
 	if i.Publisher == "official" || i.Publisher == "verified" {
 		shared.Trust = w.trust
 	}
@@ -525,6 +523,17 @@ func score(i model.Image, s model.Snapshot, archs []string, w weights, asOf time
 		}
 		out.SizeMB = max(out.SizeMB, p.SizeMB)
 		b := shared
+		if hasRuntimeSupport {
+			sup := rtSup
+			osEOL := p.OSEOL
+			if osEOL == "" && !hasPlatformOSEOL {
+				osEOL = i.OSEOL
+			}
+			if osT, err := time.Parse(dateLayout, osEOL); err == nil {
+				sup = min(sup, clamp(days(asOf, osT)/30.4/12))
+			}
+			b.Support = w.support * sup
+		}
 		b.Security = w.security / (1 + penalty(activeVulns(p), s.KEV)/penaltyScale)
 		b.Packages = w.packages * clamp(1-math.Log10(max(float64(packageCount(p)), packageBaseCount)/packageBaseCount))
 		if t, err := time.Parse(dateLayout, p.Created); err == nil {
@@ -603,17 +612,33 @@ func countVulns(i model.Image, kev, archs []string) model.VulnSummary {
 	if len(archs) > 1 {
 		out.ByArch = map[string]model.VulnCount{}
 	}
+	activeIDs := map[string]bool{}
+	var excludedAll []string
+	var excludedByArch map[string][]string
 	for _, a := range archs {
 		p, _ := platform(i, a)
 		active := activeVulns(p)
 		all = append(all, active...)
+		for _, v := range active {
+			activeIDs[v.ID] = true
+		}
 		if len(archs) > 1 {
 			out.ByArch[a], _ = count(active)
 		}
+		var archExcluded []string
 		for _, v := range p.Vulns {
 			if slices.Contains(p.NotAffected, v.ID) {
-				out.NotAffected = append(out.NotAffected, v.ID)
+				archExcluded = append(archExcluded, v.ID)
+				excludedAll = append(excludedAll, v.ID)
 			}
+		}
+		if len(archExcluded) > 0 && len(archs) > 1 {
+			slices.Sort(archExcluded)
+			archExcluded = slices.Compact(archExcluded)
+			if excludedByArch == nil {
+				excludedByArch = map[string][]string{}
+			}
+			excludedByArch[a] = archExcluded
 		}
 	}
 	out.VulnCount, out.PartlyFixable = count(all)
@@ -624,8 +649,16 @@ func countVulns(i model.Image, kev, archs []string) model.VulnSummary {
 	}
 	slices.Sort(out.KnownExploited)
 	out.KnownExploited = slices.Compact(out.KnownExploited)
+	// Global NotAffected only lists CVEs with no active occurrence on any
+	// requested platform; per-platform exclusions go in NotAffectedByArch.
+	for _, id := range excludedAll {
+		if !activeIDs[id] {
+			out.NotAffected = append(out.NotAffected, id)
+		}
+	}
 	slices.Sort(out.NotAffected)
 	out.NotAffected = slices.Compact(out.NotAffected)
+	out.NotAffectedByArch = excludedByArch
 	return out
 }
 
@@ -713,6 +746,13 @@ func summary(pick model.Scored, archs []string, kevRead bool) string {
 	v := pick.Vulns
 	checked := fmt.Sprintf("%s (%s)", pick.Image, strings.Join(archs, ", "))
 	if v.Total == 0 {
+		if len(v.NotAffected) > 0 {
+			noun := "vulnerabilities"
+			if len(v.NotAffected) == 1 {
+				noun = "vulnerability"
+			}
+			return fmt.Sprintf("No active vulnerabilities remain for %s (%d %s excluded as not_affected by OpenVEX).", checked, len(v.NotAffected), noun)
+		}
 		return "No known vulnerabilities were found in the software listed for " + checked + "."
 	}
 	noun := "vulnerabilities"
@@ -848,6 +888,9 @@ func why(ranked []model.Scored, res model.Result) string {
 		if c.lead > lead {
 			reason, lead = c.reason, c.lead
 		}
+	}
+	if lead <= 0 {
+		return fmt.Sprintf("%s scored %.1f points more than the runner-up, %s.", pick.Image, pick.Score-next.Score, next.Image)
 	}
 	return fmt.Sprintf("%s scored %.1f points more than the runner-up, %s, mainly because %s.", pick.Image, pick.Score-next.Score, next.Image, reason)
 }
@@ -1006,15 +1049,54 @@ func warnings(ranked []model.Scored, shown int, mixed bool, r model.Request) []s
 	if attacked(pick) {
 		out = append(out, "The pick contains a known-exploited vulnerability with no fix yet: "+strings.Join(pick.Vulns.KnownExploited, ", ")+".")
 	}
-	if len(pick.Vulns.NotAffected) > 0 {
-		out = append(out, fmt.Sprintf("OpenVEX excluded %d vulnerabilities as not_affected on %s: %s.", len(pick.Vulns.NotAffected), pick.Image, strings.Join(pick.Vulns.NotAffected, ", ")))
+	disclosed := map[string]bool{}
+	discloseVEX := func(i model.Scored) {
+		if disclosed[i.Image] {
+			return
+		}
+		if w := vexWarning(i, r.Arch); w != "" {
+			disclosed[i.Image] = true
+			out = append(out, w)
+		}
 	}
+	discloseVEX(pick)
 	for _, i := range ranked[1:shown] {
 		if attacked(i) {
 			out = append(out, i.Image+" was compared but is not a safe fallback. It contains a known-exploited vulnerability with no fix yet: "+strings.Join(i.Vulns.KnownExploited, ", ")+".")
 		}
+		discloseVEX(i)
+	}
+	// Also disclose any VEX exclusions on the recommended fallback even when
+	// max_candidates hid it from the displayed list.
+	for _, i := range ranked[1:] {
+		if !attacked(i) {
+			discloseVEX(i)
+			break
+		}
 	}
 	return out
+}
+
+func vexWarning(i model.Scored, archs []string) string {
+	if len(i.Vulns.NotAffectedByArch) > 0 {
+		var parts []string
+		for _, a := range archs {
+			if ids := i.Vulns.NotAffectedByArch[a]; len(ids) > 0 {
+				parts = append(parts, fmt.Sprintf("%s: %s", a, strings.Join(ids, ", ")))
+			}
+		}
+		if len(parts) > 0 {
+			return fmt.Sprintf("OpenVEX excluded vulnerabilities as not_affected on %s (%s).", i.Image, strings.Join(parts, "; "))
+		}
+	}
+	if len(i.Vulns.NotAffected) > 0 {
+		noun := "vulnerabilities"
+		if len(i.Vulns.NotAffected) == 1 {
+			noun = "vulnerability"
+		}
+		return fmt.Sprintf("OpenVEX excluded %d %s as not_affected on %s (%s): %s.", len(i.Vulns.NotAffected), noun, i.Image, strings.Join(archs, ", "), strings.Join(i.Vulns.NotAffected, ", "))
+	}
+	return ""
 }
 
 // nextSteps needs every ranked image, because the best fallback can be one that

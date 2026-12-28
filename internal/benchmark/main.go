@@ -93,6 +93,7 @@ type ScannerComparison struct {
 // EPSSStats summarizes FIRST EPSS distribution on one image's CVEs.
 type EPSSStats struct {
 	Scored           int     `json:"scored"`
+	Unscored         int     `json:"unscored"`
 	MaxScore         float64 `json:"max_score"`
 	MaxFixable       float64 `json:"max_fixable"`
 	MaxUnfixed       float64 `json:"max_unfixed"`
@@ -106,22 +107,23 @@ type EPSSStats struct {
 
 // ImageReport holds all observations for one pinned image.
 type ImageReport struct {
-	Family       string                       `json:"family"`
-	Image        string                       `json:"image"`
-	OS           string                       `json:"os"`
-	OSVersion    string                       `json:"os_version"`
-	Libc         string                       `json:"libc"`
-	SizeMB       float64                      `json:"size_mb"`
-	Rebuilt      string                       `json:"rebuilt"`
-	PackageCount int                          `json:"package_count"`
-	OSVPackages  int                          `json:"osv_packages"`
-	OSVTotal     int                          `json:"osv_total"`
-	OSVPermanent int                          `json:"osv_permanent"`
-	OSVFixable   int                          `json:"osv_fixable"`
-	OSVUnfixedCH int                          `json:"osv_unfixed_crit_high"`
-	EPSS         *EPSSStats                   `json:"epss,omitempty"`
-	Scanners     map[string]ScannerComparison `json:"scanners"`
-	Error        string                       `json:"error,omitempty"`
+	Family        string                       `json:"family"`
+	Image         string                       `json:"image"`
+	OS            string                       `json:"os"`
+	OSVersion     string                       `json:"os_version"`
+	Libc          string                       `json:"libc"`
+	SizeMB        float64                      `json:"size_mb"`
+	Rebuilt       string                       `json:"rebuilt"`
+	PackageCount  int                          `json:"package_count"`
+	OSVPackages   int                          `json:"osv_packages"`
+	OSVTotal      int                          `json:"osv_total"`
+	OSVPermanent  int                          `json:"osv_permanent"`
+	OSVFixable    int                          `json:"osv_fixable"`
+	OSVUnfixedCH  int                          `json:"osv_unfixed_crit_high"`
+	EPSS          *EPSSStats                   `json:"epss,omitempty"`
+	Scanners      map[string]ScannerComparison `json:"scanners"`
+	ScannerErrors map[string]string            `json:"scanner_errors,omitempty"`
+	Error         string                       `json:"error,omitempty"`
 }
 
 // FamilyPick compares recommendations under different scoring inputs.
@@ -278,6 +280,11 @@ func run(corpusPath, scannerSpec, familyFilter, cacheDir string, useEPSS bool, j
 			items[idx] = it
 			continue
 		}
+		if contents.Platform.Digest != p.PlatformDigest {
+			it.report.Error = fmt.Sprintf("digest mismatch: index %s resolved %s to %s, want %s", p.IndexDigest, p.Arch, contents.Platform.Digest, p.PlatformDigest)
+			items[idx] = it
+			continue
+		}
 		vulns, complete, _, err := client.Vulns(ctx, contents.Packages)
 		if err != nil || !complete {
 			it.report.Error = fmt.Sprintf("osv: complete=%v err=%v", complete, err)
@@ -290,6 +297,7 @@ func run(corpusPath, scannerSpec, familyFilter, cacheDir string, useEPSS bool, j
 		}
 		line := official.Line(contents.OSVersion, support[distributions[contents.OS]])
 		plat := contents.Platform
+		plat.OSEOL = line.EOL
 		plat.PackageCount = contents.PackageCount
 		plat.Packages = contents.Packages
 		plat.Vulns = vulns
@@ -333,7 +341,10 @@ func run(corpusPath, scannerSpec, familyFilter, cacheDir string, useEPSS bool, j
 				findings, err = runTrivy(ctx, ref, p.Arch)
 			}
 			if err != nil {
-				it.report.Error = strings.TrimSpace(it.report.Error + " " + sc + ": " + err.Error())
+				if it.report.ScannerErrors == nil {
+					it.report.ScannerErrors = map[string]string{}
+				}
+				it.report.ScannerErrors[sc] = err.Error()
 				continue
 			}
 			it.scanned[sc] = findings
@@ -384,17 +395,29 @@ func run(corpusPath, scannerSpec, familyFilter, cacheDir string, useEPSS bool, j
 	for _, fam := range familyOrder {
 		group := byFamily[fam]
 		var imgs []model.Image
-		var version, variant string
+		var version, variant, arch string
+		homogeneous := true
+		grypeComplete := slices.Contains(activeScanners, "grype")
 		for _, it := range group {
 			if it.report.Error != "" {
+				grypeComplete = false
 				continue
 			}
+			if len(imgs) == 0 {
+				version, variant, arch = it.pinned.Version, it.pinned.Variant, it.pinned.Arch
+			} else if it.pinned.Version != version || it.pinned.Variant != variant || it.pinned.Arch != arch {
+				homogeneous = false
+			}
+			if _, ok := it.scanned["grype"]; !ok {
+				grypeComplete = false
+			}
 			imgs = append(imgs, it.img)
-			version = it.pinned.Version
-			variant = it.pinned.Variant
 		}
-		if len(imgs) == 0 {
+		if len(imgs) == 0 || !homogeneous {
 			continue
+		}
+		if arch == "" {
+			arch = "amd64"
 		}
 		snap := model.Snapshot{
 			CheckedAt: rep.GeneratedAt,
@@ -404,7 +427,7 @@ func run(corpusPath, scannerSpec, familyFilter, cacheDir string, useEPSS bool, j
 				fam: {Repo: fam, Cycles: support[fam], DefaultVariant: variant},
 			},
 		}
-		req, err := engine.Normalize(model.Request{Family: fam, Version: version, Variant: variant, Arch: []string{"amd64"}})
+		req, err := engine.Normalize(model.Request{Family: fam, Version: version, Variant: variant, Arch: []string{arch}})
 		if err != nil {
 			continue
 		}
@@ -417,7 +440,7 @@ func run(corpusPath, scannerSpec, familyFilter, cacheDir string, useEPSS bool, j
 				fp.CurrentRunnerScore = res.RunnersUp[0].Score
 			}
 		}
-		if slices.Contains(activeScanners, "grype") {
+		if grypeComplete {
 			gSnap := withScannerVulns(snap, group, "grype")
 			if res, err := engine.Recommend(gSnap, req, asOf); err == nil && res.Pick != nil {
 				fp.GrypeFixablePick = res.Pick.Image
@@ -485,7 +508,11 @@ func parseGrype(data []byte) ([]Finding, error) {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("parse grype json: %w", err)
 	}
-	byID := map[string]Finding{}
+	type stateKey struct {
+		id      string
+		fixable bool
+	}
+	byState := map[stateKey]Finding{}
 	for _, m := range doc.Matches {
 		id := m.Vulnerability.ID
 		if !strings.HasPrefix(id, "CVE-") {
@@ -505,9 +532,10 @@ func parseGrype(data []byte) ([]Finding, error) {
 				cpe = true
 			}
 		}
-		cur, seen := byID[id]
+		k := stateKey{id: id, fixable: fixable}
+		cur, seen := byState[k]
 		if !seen {
-			byID[id] = Finding{
+			byState[k] = Finding{
 				ID:         id,
 				Severity:   sev,
 				Fixable:    fixable,
@@ -521,17 +549,14 @@ func parseGrype(data []byte) ([]Finding, error) {
 		if severityRank[sev] > severityRank[cur.Severity] {
 			cur.Severity = sev
 		}
-		cur.Fixable = cur.Fixable || fixable
-		if cur.Fixable {
-			cur.FixState = "fixed"
-		} else if cur.FixState != "wont-fix" && fixState == "wont-fix" {
+		if cur.FixState != "wont-fix" && fixState == "wont-fix" {
 			cur.FixState = "wont-fix"
 		}
 		cur.Negligible = cur.Negligible && neg
 		cur.CPEMatch = cur.CPEMatch || cpe
-		byID[id] = cur
+		byState[k] = cur
 	}
-	return sortedFindings(byID), nil
+	return sortedFindings(byState), nil
 }
 
 func runTrivy(ctx context.Context, ref, arch string) ([]Finding, error) {
@@ -559,7 +584,11 @@ func parseTrivy(data []byte) ([]Finding, error) {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("parse trivy json: %w", err)
 	}
-	byID := map[string]Finding{}
+	type stateKey struct {
+		id      string
+		fixable bool
+	}
+	byState := map[stateKey]Finding{}
 	for _, r := range doc.Results {
 		for _, v := range r.Vulnerabilities {
 			sev, neg := normSeverity(v.Severity)
@@ -570,23 +599,23 @@ func parseTrivy(data []byte) ([]Finding, error) {
 			} else if fixState == "will_not_fix" || fixState == "end_of_life" {
 				fixState = "wont-fix"
 			}
-			cur, seen := byID[v.ID]
+			k := stateKey{id: v.ID, fixable: fixable}
+			cur, seen := byState[k]
 			if !seen {
-				byID[v.ID] = Finding{ID: v.ID, Severity: sev, Fixable: fixable, FixState: fixState, Negligible: neg, Package: v.PkgName}
+				byState[k] = Finding{ID: v.ID, Severity: sev, Fixable: fixable, FixState: fixState, Negligible: neg, Package: v.PkgName}
 				continue
 			}
 			if severityRank[sev] > severityRank[cur.Severity] {
 				cur.Severity = sev
 			}
-			cur.Fixable = cur.Fixable || fixable
-			if cur.Fixable {
-				cur.FixState = "fixed"
+			if cur.FixState != "wont-fix" && fixState == "wont-fix" {
+				cur.FixState = "wont-fix"
 			}
 			cur.Negligible = cur.Negligible && neg
-			byID[v.ID] = cur
+			byState[k] = cur
 		}
 	}
-	return sortedFindings(byID), nil
+	return sortedFindings(byState), nil
 }
 
 var severityRank = map[string]int{"UNKNOWN": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
@@ -608,12 +637,17 @@ func normSeverity(s string) (sev string, negligible bool) {
 	}
 }
 
-func sortedFindings(m map[string]Finding) []Finding {
+func sortedFindings[K comparable](m map[K]Finding) []Finding {
 	out := make([]Finding, 0, len(m))
 	for _, f := range m {
 		out = append(out, f)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ID != out[j].ID {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].Fixable && !out[j].Fixable
+	})
 	return out
 }
 
@@ -663,12 +697,30 @@ func compareScanner(name string, osvVulns []model.Vuln, findings []Finding) Scan
 		}
 	}
 	scanMap := map[string]Finding{}
-	c := ScannerComparison{Scanner: name}
 	for _, f := range findings {
 		if !isPermanent(f.ID) {
 			continue
 		}
-		scanMap[f.ID] = f
+		cur, seen := scanMap[f.ID]
+		if !seen {
+			scanMap[f.ID] = f
+			continue
+		}
+		if severityRank[f.Severity] > severityRank[cur.Severity] {
+			cur.Severity = f.Severity
+		}
+		cur.Fixable = cur.Fixable || f.Fixable
+		if cur.Fixable {
+			cur.FixState = "fixed"
+		} else if cur.FixState != "wont-fix" && f.FixState == "wont-fix" {
+			cur.FixState = "wont-fix"
+		}
+		cur.Negligible = cur.Negligible && f.Negligible
+		cur.CPEMatch = cur.CPEMatch || f.CPEMatch
+		scanMap[f.ID] = cur
+	}
+	c := ScannerComparison{Scanner: name}
+	for _, f := range scanMap {
 		c.ScannerTotal++
 		if f.Fixable {
 			c.ScannerFixable++
@@ -759,6 +811,9 @@ func computeEPSSStats(vulns []model.Vuln, scores map[string]epss.Score) *EPSSSta
 	for id, s := range seen {
 		sc, ok := scores[id]
 		if !ok {
+			if strings.HasPrefix(strings.ToUpper(id), "CVE-") {
+				out.Unscored++
+			}
 			continue
 		}
 		out.Scored++
@@ -807,11 +862,25 @@ func withScannerVulns(snap model.Snapshot, group []rawItem, scanner string) mode
 	return out
 }
 
-// shadowEPSSPick evaluates a counterfactual shadow formula that weights every
-// CVE (both fixable and unfixed) by its FIRST EPSS exploitation probability,
-// keeping the exact same non-security categories (packages, rebuild, support,
-// trust, size) and KEV-free priority.
+// shadowEPSSPick evaluates a counterfactual shadow formula that weights each
+// (ID, fixable) state by its FIRST EPSS exploitation probability while honoring
+// production eligibility filters (engine.Fits), KEV-free priority, and the
+// production non-security categories.
 func shadowEPSSPick(imgs []model.Image, cycles []model.Cycle, kev []string, scores map[string]epss.Score, asOf time.Time) (string, float64) {
+	if len(imgs) == 0 || len(imgs[0].Platforms) == 0 {
+		return "", 0
+	}
+	fam := imgs[0].Family
+	arch := imgs[0].Platforms[0].Arch
+	snap := model.Snapshot{
+		KEV:      kev,
+		Images:   imgs,
+		Families: map[string]model.Family{fam: {Repo: fam, Cycles: cycles, DefaultVariant: imgs[0].Variant}},
+	}
+	req, err := engine.Normalize(model.Request{Family: fam, Version: imgs[0].Version, Variant: imgs[0].Variant, Arch: []string{arch}})
+	if err != nil {
+		return "", 0
+	}
 	sevPts := map[string]float64{"CRITICAL": 8, "HIGH": 3, "MEDIUM": 1, "UNKNOWN": 1, "LOW": 0.2}
 	type cand struct {
 		img      string
@@ -822,27 +891,49 @@ func shadowEPSSPick(imgs []model.Image, cycles []model.Cycle, kev []string, scor
 	}
 	var cands []cand
 	for _, img := range imgs {
+		if !engine.Fits(img, snap, req, asOf) {
+			continue
+		}
 		p := img.Platforms[0]
 		pen := 0.0
-		attacked := false
-		for id, v := range dedupOSV(p.Vulns) {
-			pts := sevPts[v.Severity]
+		exploited := map[string]bool{}
+		// Preserve (ID, Fixable) states independently without cross-pollinating severities.
+		type stateKey struct {
+			id      string
+			fixable bool
+		}
+		states := map[stateKey]string{}
+		for _, v := range p.Vulns {
+			if slices.Contains(p.NotAffected, v.ID) {
+				continue
+			}
+			k := stateKey{id: v.ID, fixable: v.Fixable}
+			if old, seen := states[k]; !seen || severityRank[v.Severity] > severityRank[old] {
+				states[k] = v.Severity
+			}
+			if slices.Contains(kev, v.ID) {
+				exploited[v.ID] = true
+			}
+		}
+		for k, sev := range states {
+			pts := sevPts[sev]
 			if pts == 0 {
 				pts = 1
 			}
-			e := scores[id].EPSS
-			if v.Fixable {
+			e := scores[k.id].EPSS
+			if k.fixable {
 				pen += pts * (0.5 + 5*e)
 			} else {
 				pen += pts * (5 * e) // unfixed weighted purely by EPSS
 			}
-			if slices.Contains(kev, id) {
-				attacked = true
-				pen += 20
-			}
 		}
+		pen += 20.0 * float64(len(exploited))
 		sec := 60.0 / (1 + pen/50.0)
-		pkg := 5.0 * clamp01(1-math.Log10(max(float64(p.PackageCount), 75)/75))
+		pkgCount := p.PackageCount
+		if pkgCount == 0 {
+			pkgCount = len(p.Packages)
+		}
+		pkg := 5.0 * clamp01(1-math.Log10(max(float64(pkgCount), 75)/75))
 		reb := 0.0
 		if t, err := time.Parse("2006-01-02", p.Created); err == nil {
 			reb = 10.0 * clamp01((90-math.Floor(asOf.Sub(t).Hours()/24))/(90-14))
@@ -852,7 +943,11 @@ func shadowEPSSPick(imgs []model.Image, cycles []model.Cycle, kev []string, scor
 			if c.Name == img.Version {
 				if t, err := time.Parse("2006-01-02", c.EOL); err == nil {
 					s := clamp01(math.Floor(t.Sub(asOf).Hours()/24) / 30.4 / 24)
-					if ot, err := time.Parse("2006-01-02", img.OSEOL); err == nil {
+					osEOL := p.OSEOL
+					if osEOL == "" {
+						osEOL = img.OSEOL
+					}
+					if ot, err := time.Parse("2006-01-02", osEOL); err == nil {
 						s = min(s, clamp01(math.Floor(ot.Sub(asOf).Hours()/24)/30.4/12))
 					}
 					sup = 10.0 * s
@@ -860,7 +955,7 @@ func shadowEPSSPick(imgs []model.Image, cycles []model.Cycle, kev []string, scor
 			}
 		}
 		size := 10.0 * clamp01(1-math.Log10(max(p.SizeMB, 10)/10)/2)
-		cands = append(cands, cand{img: img.Ref(), libc: img.Libc, size: p.SizeMB, attacked: attacked, score: round1(sec + pkg + reb + sup + 5 + size)})
+		cands = append(cands, cand{img: img.Ref(), libc: img.Libc, size: p.SizeMB, attacked: len(exploited) > 0, score: round1(sec + pkg + reb + sup + 5 + size)})
 	}
 	sort.Slice(cands, func(i, j int) bool {
 		if cands[i].attacked != cands[j].attacked {
@@ -898,7 +993,8 @@ func renderMarkdown(rep Report) string {
 	// Aggregate stats per scanner.
 	for _, sc := range rep.Scanners {
 		var totScan, totShared, totFixAgree, totFalseFix, totMissFix, totSevAgree, totWontFix, totNeg, totCPE int
-		var alpineOSVUnfix, alpineScanUnfix, debOSVUnfix, debScanUnfix int
+		var alpineScan, alpineShared, alpineSevAgree, alpineOSVUnfix, alpineScanUnfix int
+		var debScan, debShared, debSevAgree, debOSVUnfix, debScanUnfix int
 		for _, img := range rep.Images {
 			c, ok := img.Scanners[sc]
 			if !ok {
@@ -914,24 +1010,34 @@ func renderMarkdown(rep Report) string {
 			totNeg += c.ScannerNegligible
 			totCPE += c.ScannerCPEMatches
 			if img.OS == "alpine" {
+				alpineScan += c.ScannerTotal
+				alpineShared += c.Shared
+				alpineSevAgree += c.SeverityAgree
 				alpineOSVUnfix += c.OSVTotal - c.OSVFixable
 				alpineScanUnfix += c.ScannerUnfixed
 			} else if img.OS == "debian" || img.OS == "ubuntu" {
+				debScan += c.ScannerTotal
+				debShared += c.Shared
+				debSevAgree += c.SeverityAgree
 				debOSVUnfix += c.OSVTotal - c.OSVFixable
 				debScanUnfix += c.ScannerUnfixed
 			}
 		}
-		recall := 0.0
-		if totScan > 0 {
-			recall = round1(100 * float64(totShared) / float64(totScan))
-		}
-		sevPct := 0.0
-		if totShared > 0 {
-			sevPct = round1(100 * float64(totSevAgree) / float64(totShared))
+		pct := func(a, b int) float64 {
+			if b == 0 {
+				return 0
+			}
+			return round1(100 * float64(a) / float64(b))
 		}
 		fmt.Fprintf(&b, "## Aggregate vs. %s\n\n", sc)
-		fmt.Fprintf(&b, "- **Permanent-ID recall:** %.1f%% (%d / %d)\n", recall, totShared, totScan)
-		fmt.Fprintf(&b, "- **Severity agreement on shared CVEs:** %.1f%% (%d / %d)\n", sevPct, totSevAgree, totShared)
+		fmt.Fprintf(&b, "- **Permanent-ID recall:** %.1f%% (%d / %d) — Debian/Ubuntu: %.1f%% (%d / %d), Alpine: %.1f%% (%d / %d)\n",
+			pct(totShared, totScan), totShared, totScan,
+			pct(debShared, debScan), debShared, debScan,
+			pct(alpineShared, alpineScan), alpineShared, alpineScan)
+		fmt.Fprintf(&b, "- **Severity agreement on shared CVEs:** %.1f%% (%d / %d) — Debian/Ubuntu: %.1f%% (%d / %d), Alpine: %.1f%% (%d / %d)\n",
+			pct(totSevAgree, totShared), totSevAgree, totShared,
+			pct(debSevAgree, debShared), debSevAgree, debShared,
+			pct(alpineSevAgree, alpineShared), alpineSevAgree, alpineShared)
 		fmt.Fprintf(&b, "- **Fixable agreement:** %d shared fixable, %d OSV-only fixable (false-fixable), %d scanner-only fixable\n", totFixAgree, totFalseFix, totMissFix)
 		fmt.Fprintf(&b, "- **Unfixed CVEs (Alpine):** OSV=%d vs. %s=%d | **(Debian/Ubuntu):** OSV=%d vs. %s=%d\n", alpineOSVUnfix, sc, alpineScanUnfix, debOSVUnfix, sc, debScanUnfix)
 		fmt.Fprintf(&b, "- **Noise & applicability signals (%s):** %d `wont-fix`, %d `Negligible`, %d `cpe-match`\n\n", sc, totWontFix, totNeg, totCPE)

@@ -59,6 +59,19 @@ func TestParseTrivy(t *testing.T) {
 	if !findings[0].Fixable || findings[1].Fixable || findings[1].FixState != "wont-fix" {
 		t.Fatalf("%+v", findings)
 	}
+	// Preserve severity per (ID, Fixable) state on Trivy too.
+	mixed, err := parseTrivy([]byte(`{"Results":[{"Vulnerabilities":[
+		{"VulnerabilityID":"CVE-2026-3000","Severity":"CRITICAL","FixedVersion":"","PkgName":"a"},
+		{"VulnerabilityID":"CVE-2026-3000","Severity":"LOW","FixedVersion":"1.2","PkgName":"b"}
+	]}]}`))
+	if err != nil || len(mixed) != 2 {
+		t.Fatalf("mixed trivy: %v %+v", err, mixed)
+	}
+	for _, f := range mixed {
+		if f.Severity == "CRITICAL" && f.Fixable {
+			t.Fatalf("merged low fix onto critical unfixed finding: %+v", f)
+		}
+	}
 }
 
 func TestComputeEPSSStatsAndMarkdown(t *testing.T) {

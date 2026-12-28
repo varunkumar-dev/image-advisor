@@ -416,11 +416,11 @@ func TestDebianHighUrgencyUsesCVSSCritical(t *testing.T) {
 		return fmt.Sprintf(`{%s"affected":[{"package":{"name":"p","ecosystem":"Debian:13"},"ecosystem_specific":{"urgency":%q}}]}`, sev, urgency)
 	}
 	recs := map[string]string{
-		"DEBIAN-CVE-2026-1001": deb("high", crit),   // Debian ceiling + local CVSS >= 9 -> CRITICAL
-		"DEBIAN-CVE-2026-1002": deb("high", high),   // Debian ceiling + local CVSS 7.5 -> HIGH
-		"DEBIAN-CVE-2026-1003": deb("high", ""),     // no local CVSS, upstream >= 9 -> CRITICAL
+		"DEBIAN-CVE-2026-1001": deb("high", crit), // Debian ceiling + local CVSS >= 9 -> CRITICAL
+		"DEBIAN-CVE-2026-1002": deb("high", high), // Debian ceiling + local CVSS 7.5 -> HIGH
+		"DEBIAN-CVE-2026-1003": deb("high", ""),   // no local CVSS, upstream >= 9 -> CRITICAL
 		"CVE-2026-1003":        `{"severity":[` + crit + `]}`,
-		"DEBIAN-CVE-2026-1004": deb("high", ""),     // no local CVSS, upstream medium -> keep Debian HIGH
+		"DEBIAN-CVE-2026-1004": deb("high", ""), // no local CVSS, upstream medium -> keep Debian HIGH
 		"CVE-2026-1004":        `{"severity":[` + med + `]}`,
 		"DEBIAN-CVE-2026-1005": deb("medium", crit), // Debian explicit downgrade -> stay MEDIUM
 		"UBUNTU-CVE-2026-1006": `{"severity":[` + crit + `,{"type":"Ubuntu","score":"high"}],"affected":[{"package":{"name":"p","ecosystem":"Ubuntu:24.04:LTS"}}]}`,
