@@ -125,6 +125,58 @@ func TestInstalledPackageCount(t *testing.T) {
 	}
 }
 
+func TestScoutLegacySyntheticSourcesAndPipVendor(t *testing.T) {
+	// Older Docker Scout (1.18.1) lists omit arch= qualifiers on APK packages,
+	// emit synthetic origin packages whose CONTAINS files are duplicated from
+	// their GENERATED_FROM children, and catalog pip's bundled _vendor libraries.
+	doc := `{
+		"packages": [
+			{"SPDXID": "SPDXRef-Package-aom-libs", "externalRefs": [{"referenceType": "purl", "referenceLocator": "pkg:apk/alpine/aom-libs@3.14.1-r0?os_name=alpine&os_version=3.24"}]},
+			{"SPDXID": "SPDXRef-Package-aom", "externalRefs": [{"referenceType": "purl", "referenceLocator": "pkg:apk/alpine/aom@3.14.1-r0?os_name=alpine&os_version=3.24"}]},
+			{"SPDXID": "SPDXRef-Package-busybox-binsh", "externalRefs": [{"referenceType": "purl", "referenceLocator": "pkg:apk/alpine/busybox-binsh@1.37.0-r31?os_name=alpine&os_version=3.24"}]},
+			{"SPDXID": "SPDXRef-Package-busybox", "externalRefs": [{"referenceType": "purl", "referenceLocator": "pkg:apk/alpine/busybox@1.37.0-r31?os_name=alpine&os_version=3.24"}]},
+			{"SPDXID": "SPDXRef-Package-pip", "externalRefs": [{"referenceType": "purl", "referenceLocator": "pkg:pypi/pip@26.3"}]},
+			{"SPDXID": "SPDXRef-Package-urllib3", "externalRefs": [{"referenceType": "purl", "referenceLocator": "pkg:pypi/urllib3@2.8.0"}]}
+		],
+		"files": [
+			{"SPDXID": "SPDXRef-File-aom", "fileName": "usr/lib/libaom.so.3"},
+			{"SPDXID": "SPDXRef-File-sh", "fileName": "bin/sh"},
+			{"SPDXID": "SPDXRef-File-busybox", "fileName": "bin/busybox"},
+			{"SPDXID": "SPDXRef-File-pip-meta", "fileName": "usr/local/lib/python3.15/site-packages/pip-26.3.dist-info/METADATA"},
+			{"SPDXID": "SPDXRef-File-pip-vendor", "fileName": "usr/local/lib/python3.15/site-packages/pip/_vendor/bom.cdx.json"}
+		],
+		"relationships": [
+			{"spdxElementId": "SPDXRef-Package-aom-libs", "relationshipType": "GENERATED_FROM", "relatedSpdxElement": "SPDXRef-Package-aom"},
+			{"spdxElementId": "SPDXRef-Package-aom-libs", "relationshipType": "CONTAINS", "relatedSpdxElement": "SPDXRef-File-aom"},
+			{"spdxElementId": "SPDXRef-Package-aom", "relationshipType": "CONTAINS", "relatedSpdxElement": "SPDXRef-File-aom"},
+			{"spdxElementId": "SPDXRef-Package-busybox-binsh", "relationshipType": "GENERATED_FROM", "relatedSpdxElement": "SPDXRef-Package-busybox"},
+			{"spdxElementId": "SPDXRef-Package-busybox-binsh", "relationshipType": "CONTAINS", "relatedSpdxElement": "SPDXRef-File-sh"},
+			{"spdxElementId": "SPDXRef-Package-busybox", "relationshipType": "CONTAINS", "relatedSpdxElement": "SPDXRef-File-busybox"},
+			{"spdxElementId": "SPDXRef-Package-pip", "relationshipType": "OTHER", "relatedSpdxElement": "SPDXRef-File-pip-meta"},
+			{"spdxElementId": "SPDXRef-Package-urllib3", "relationshipType": "OTHER", "relatedSpdxElement": "SPDXRef-File-pip-vendor"}
+		]
+	}`
+	c, err := Parse([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Installed count: aom-libs, busybox-binsh, busybox, pip = 4
+	// (synthetic origin aom and bundled pip/_vendor urllib3 are excluded from count).
+	if c.PackageCount != 4 {
+		t.Fatalf("PackageCount = %d, want 4", c.PackageCount)
+	}
+	// OSV lookup packages still include urllib3 so bundled pip CVEs remain checked.
+	foundUrllib3 := false
+	for _, p := range c.Packages {
+		if p.Ecosystem == "PyPI" && p.Name == "urllib3" {
+			foundUrllib3 = true
+		}
+	}
+	if !foundUrllib3 {
+		t.Fatalf("vendored urllib3 dropped from OSV lookup packages: %+v", c.Packages)
+	}
+}
+
 func TestUncheckableImagesHaveAProblem(t *testing.T) {
 	for name, purls := range map[string][]string{
 		"empty list":                nil,

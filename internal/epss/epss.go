@@ -51,6 +51,20 @@ func New(h *http.Client, c *cache.Cache) *Client {
 	return &Client{HTTP: h, Base: "https://api.first.org", Cache: c}
 }
 
+// PartialError is returned alongside any available scores when some requested
+// CVEs could not be read from cache (offline) or fetched from FIRST.
+type PartialError struct {
+	Missing    int
+	MissingIDs []string
+	Err        error
+}
+
+func (e *PartialError) Error() string {
+	return fmt.Sprintf("epss: %d CVE(s) unavailable: %v", e.Missing, e.Err)
+}
+
+func (e *PartialError) Unwrap() error { return e.Err }
+
 type cachedEntry struct {
 	Unscored bool   `json:"unscored,omitempty"`
 	Score    *Score `json:"score,omitempty"`
@@ -59,7 +73,9 @@ type cachedEntry struct {
 // Scores returns EPSS scores keyed by CVE ID. Non-CVE IDs are ignored.
 // Scores are cached per CVE so subsets or overlapping image families reuse
 // saved data both online and offline, while uncached CVEs are fetched in
-// batches of up to 100.
+// batches of up to 100. When some CVEs are unavailable (offline or FIRST down)
+// while others are saved, Scores returns the available scores alongside a
+// *PartialError naming the missing CVEs.
 func (c *Client) Scores(ctx context.Context, ids []string) (map[string]Score, cache.Info, error) {
 	var valid []string
 	for _, id := range ids {
@@ -81,7 +97,10 @@ func (c *Client) Scores(ctx context.Context, ids []string) (map[string]Score, ca
 	offline := cache.IsOffline(ctx)
 	stale := map[string]saved{}
 	var missing []string
+	var unavailable []string
+	var firstErr error
 	var info cache.Info
+	resolved := 0
 	for _, id := range valid {
 		b, used, fresh, found := c.Cache.Peek("epss/2/"+id, ttl)
 		if found {
@@ -89,6 +108,7 @@ func (c *Client) Scores(ctx context.Context, ids []string) (map[string]Score, ca
 			if err := json.Unmarshal(b, &e); err == nil {
 				if fresh || offline {
 					info = info.Oldest(used)
+					resolved++
 					if !e.Unscored && e.Score != nil {
 						out[e.Score.CVE] = *e.Score
 					}
@@ -98,7 +118,11 @@ func (c *Client) Scores(ctx context.Context, ids []string) (map[string]Score, ca
 			}
 		}
 		if offline {
-			return nil, info, cache.ErrOffline
+			unavailable = append(unavailable, id)
+			if firstErr == nil {
+				firstErr = cache.ErrOffline
+			}
+			continue
 		}
 		missing = append(missing, id)
 	}
@@ -106,21 +130,18 @@ func (c *Client) Scores(ctx context.Context, ids []string) (map[string]Score, ca
 		chunk := missing[start:min(start+batchSize, len(missing))]
 		fetched, err := c.fetch(ctx, chunk)
 		if err != nil {
-			allStale := true
-			for _, id := range chunk {
-				if _, ok := stale[id]; !ok {
-					allStale = false
-					break
-				}
-			}
-			if !allStale {
-				return nil, info, err
+			if firstErr == nil {
+				firstErr = err
 			}
 			for _, id := range chunk {
-				s := stale[id]
-				info = info.Oldest(s.info)
-				if !s.entry.Unscored && s.entry.Score != nil {
-					out[s.entry.Score.CVE] = *s.entry.Score
+				if s, ok := stale[id]; ok {
+					info = info.Oldest(s.info)
+					resolved++
+					if !s.entry.Unscored && s.entry.Score != nil {
+						out[s.entry.Score.CVE] = *s.entry.Score
+					}
+				} else {
+					unavailable = append(unavailable, id)
 				}
 			}
 			continue
@@ -133,6 +154,7 @@ func (c *Client) Scores(ctx context.Context, ids []string) (map[string]Score, ca
 		}
 		for _, id := range chunk {
 			var e cachedEntry
+			resolved++
 			if s, ok := byCVE[id]; ok {
 				sc := s
 				e.Score = &sc
@@ -144,6 +166,12 @@ func (c *Client) Scores(ctx context.Context, ids []string) (map[string]Score, ca
 				_ = c.Cache.Put("epss/2/"+id, now, b)
 			}
 		}
+	}
+	if len(unavailable) > 0 {
+		if resolved == 0 {
+			return nil, info, firstErr
+		}
+		return out, info, &PartialError{Missing: len(unavailable), MissingIDs: unavailable, Err: firstErr}
 	}
 	return out, info, nil
 }

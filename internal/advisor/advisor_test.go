@@ -587,6 +587,10 @@ type withEPSS struct {
 
 func (w withEPSS) EPSS(context.Context, []string) (map[string]epss.Score, cache.Info, error) {
 	if w.err != nil {
+		var partial *epss.PartialError
+		if errors.As(w.err, &partial) {
+			return w.scores, cache.Info{At: now}, w.err
+		}
 		return nil, cache.Info{}, w.err
 	}
 	return w.scores, cache.Info{At: now}, nil
@@ -627,6 +631,20 @@ func TestEPSSShadowModeDoesNotChangeRanking(t *testing.T) {
 	down, err := advise(withEPSS{Client: c, err: errors.New("timeout")}).Recommend(ctx, model.Request{Family: "python", ShadowEPSS: true})
 	if err != nil || down.Pick == nil || down.Pick.Image != base.Pick.Image || !strings.Contains(strings.Join(down.Warnings, "\n"), "FIRST EPSS could not be reached") {
 		t.Fatalf("EPSS failure broke recommendation: %v %+v", err, down)
+	}
+
+	// Partial EPSS preserves available scores and reports how many CVEs were unavailable.
+	partSrc := withEPSS{
+		Client: c,
+		scores: map[string]epss.Score{},
+		err:    &epss.PartialError{Missing: 1, MissingIDs: []string{"CVE-2026-1000"}, Err: cache.ErrOffline},
+	}
+	partRes, err := advise(partSrc).Recommend(ctx, model.Request{Family: "python", ShadowEPSS: true})
+	if err != nil || partRes.Pick == nil || partRes.RunnersUp[0].Vulns.EPSS == nil || partRes.RunnersUp[0].Vulns.EPSS.Missing != 1 || !slices.Contains(partRes.Freshness.Sources, "FIRST EPSS") {
+		t.Fatalf("partial EPSS did not attach summary with Missing=1: err=%v runner=%+v sources=%v", err, partRes.RunnersUp, partRes.Freshness.Sources)
+	}
+	if !strings.Contains(strings.Join(partRes.Warnings, "\n"), "FIRST EPSS could not be reached for 1 CVE") {
+		t.Fatalf("missing partial EPSS warning: %v", partRes.Warnings)
 	}
 }
 

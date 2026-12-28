@@ -258,7 +258,7 @@ func run(corpusPath, scannerSpec, familyFilter, cacheDir string, useEPSS bool, j
 	if err != nil {
 		return fmt.Errorf("read CISA KEV: %w", err)
 	}
-	asOf := time.Now().UTC().Truncate(24 * time.Hour)
+	asOf := corpusDate(corpus.CapturedAt, time.Now().UTC())
 	today := asOf.Format("2006-01-02")
 	distributions := map[string]string{"debian": "debian", "alpine": "alpine", "ubuntu": "ubuntu", "rocky": "rockylinux", "almalinux": "almalinux"}
 
@@ -368,7 +368,12 @@ func run(corpusPath, scannerSpec, familyFilter, cacheDir string, useEPSS bool, j
 		fmt.Fprintf(os.Stderr, "Fetching FIRST EPSS scores for %d unique IDs...\n", len(ids))
 		epssMap, _, err = client.EPSS(ctx, ids)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "warning: EPSS fetch failed: %v\n", err)
+			var partial *epss.PartialError
+			if errors.As(err, &partial) {
+				fmt.Fprintf(os.Stderr, "warning: EPSS partial (%v)\n", err)
+			} else {
+				fmt.Fprintf(os.Stderr, "warning: EPSS fetch failed: %v\n", err)
+			}
 		}
 	}
 
@@ -1029,6 +1034,17 @@ func buildFamilyPicks(familyOrder []string, byFamily map[string][]rawItem, activ
 		out = append(out, fp)
 	}
 	return out
+}
+
+func corpusDate(capturedAt string, fallback time.Time) time.Time {
+	capturedAt = strings.TrimSpace(capturedAt)
+	if t, err := time.Parse("2006-01-02", capturedAt); err == nil {
+		return t.UTC()
+	}
+	if t, err := time.Parse(time.RFC3339, capturedAt); err == nil {
+		return t.UTC().Truncate(24 * time.Hour)
+	}
+	return fallback.UTC().Truncate(24 * time.Hour)
 }
 
 func mdCell(s string) string {

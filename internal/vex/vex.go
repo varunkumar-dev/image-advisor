@@ -120,15 +120,16 @@ func LoadFile(path string) (Document, error) {
 }
 
 // MatchSummary reports whether docs contain at least one valid strict statement
-// matching target (matchedBuild) and whether any such statement's vulnerability
-// IDs (including transitive aliases linked in docs) match at least one ID in
-// findingIDs (matchedFinding).
+// matching target (matchedBuild) and whether any such statement directly names
+// (via its own vulnerability IDs) at least one ID in findingIDs (matchedFinding).
+// Cross-statement aliases are not expanded here, matching NotAffected's strict
+// suppression scope so OpenVEX is only reported as used when a statement can
+// actually apply to a finding.
 func MatchSummary(docs []Document, target Target, findingIDs []string) (matchedBuild, matchedFinding bool) {
-	find := buildAliasResolver(docs)
-	findingRoots := map[string]bool{}
+	findings := map[string]bool{}
 	for _, id := range findingIDs {
 		if norm := normalizeVulnID(id); norm != "" {
-			findingRoots[find(norm)] = true
+			findings[norm] = true
 		}
 	}
 	for _, doc := range docs {
@@ -155,9 +156,9 @@ func MatchSummary(docs []Document, target Target, findingIDs []string) (matchedB
 				continue
 			}
 			matchedBuild = true
-			if len(findingRoots) > 0 {
+			if len(findings) > 0 {
 				for _, id := range vulnIDs(st.Vulnerability) {
-					if findingRoots[find(id)] {
+					if findings[id] {
 						matchedFinding = true
 						return true, true
 					}
@@ -363,14 +364,24 @@ func vulnIDs(v Vulnerability) []string {
 	for _, a := range v.Aliases {
 		add(a)
 	}
-	if len(out) == 0 {
-		if i := strings.LastIndex(v.ID, "/"); i >= 0 {
-			add(v.ID[i+1:])
-		} else {
-			add(v.ID)
+	if id := extractIDFromURI(v.ID); id != "" {
+		upper := strings.ToUpper(id)
+		if len(out) == 0 || strings.HasPrefix(upper, "CVE-") || strings.HasPrefix(upper, "GHSA-") {
+			add(id)
 		}
 	}
 	return out
+}
+
+func extractIDFromURI(raw string) string {
+	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
+	if raw == "" {
+		return ""
+	}
+	if i := strings.LastIndexAny(raw, "/:"); i >= 0 {
+		return strings.TrimSpace(raw[i+1:])
+	}
+	return raw
 }
 
 // normalizeVulnID uppercases CVE IDs, normalizes GHSA IDs to "GHSA-" plus
@@ -420,23 +431,23 @@ func matchesAnyLoose(products []Product, target Target, boundIDs map[string]bool
 	return false
 }
 
-// isWebLabel reports whether id is a generic web URI (http/https) used as an
-// OpenVEX product label rather than a container image reference.
-func isWebLabel(id string) bool {
+// isProductLabel reports whether id is a generic URI/URN product label
+// (http://, https://, urn:) rather than a container image reference.
+func isProductLabel(id string) bool {
 	lower := strings.ToLower(strings.TrimSpace(id))
-	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "urn:")
 }
 
 // matchesProductStrict checks that a product statement applies cleanly to the
 // whole target image build. Statements narrowed to subcomponents are excluded.
-// A web-URI @id is allowed as a label when a digest-pinned image identifier is
+// A URI/URN @id is allowed as a label when a digest-pinned image identifier is
 // present in identifiers; all image identifiers present must agree and match.
 func matchesProductStrict(p Product, target Target) bool {
 	if len(p.Subcomponents) > 0 {
 		return false
 	}
 	var ids []string
-	if id := strings.TrimSpace(p.ID); id != "" && !isWebLabel(id) {
+	if id := strings.TrimSpace(p.ID); id != "" && !isProductLabel(id) {
 		ids = append(ids, id)
 	}
 	for k, v := range p.Identifiers {

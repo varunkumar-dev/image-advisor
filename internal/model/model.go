@@ -215,6 +215,7 @@ func (c *VulnCount) Add(v Vuln) {
 // It is recorded for evaluation and never alters scores or rankings.
 type EPSSSummary struct {
 	Scored          int     `json:"scored"`
+	Missing         int     `json:"missing,omitempty"`
 	MaxScore        float64 `json:"max_score"`
 	MaxFixable      float64 `json:"max_fixable,omitempty"`
 	MaxUnfixed      float64 `json:"max_unfixed,omitempty"`

@@ -2,6 +2,7 @@ package epss
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -124,5 +125,23 @@ func TestScoresOfflineSubsetAndIncrementalFetch(t *testing.T) {
 	inc, _, err := c.Scores(context.Background(), plusOne)
 	if err != nil || len(inc) != 250 || calls.Load() != 4 || lastBatch.Load() != 1 {
 		t.Fatalf("incremental fetch: len=%d calls=%d lastBatch=%d err=%v", len(inc), calls.Load(), lastBatch.Load(), err)
+	}
+
+	// Offline lookup adding 1 unseen CVE must still return the 250 saved scores
+	// alongside a *PartialError naming the missing CVE.
+	withUnseen := append(append([]string(nil), all...), "CVE-2026-9997")
+	partOff, _, err := c.Scores(cache.Offline(context.Background()), withUnseen)
+	var partial *PartialError
+	if !errors.As(err, &partial) || partial.Missing != 1 || len(partOff) != 250 {
+		t.Fatalf("offline partial: len=%d partial=%+v err=%v", len(partOff), partial, err)
+	}
+
+	// Online lookup with FIRST unreachable and 1 unseen CVE must still return the
+	// 250 saved scores alongside a *PartialError.
+	srv.Close()
+	partDown, _, err := c.Scores(context.Background(), withUnseen)
+	partial = nil
+	if !errors.As(err, &partial) || partial.Missing != 1 || len(partDown) != 250 {
+		t.Fatalf("online down partial: len=%d partial=%+v err=%v", len(partDown), partial, err)
 	}
 }

@@ -252,7 +252,7 @@ type Contents struct {
 // so it is looked up once. The number in the key goes up when sbom.Parse or what
 // is kept changes, so that data saved the old way is not used.
 func (c *Client) Contents(ctx context.Context, repo, digest, arch string) (Contents, error) {
-	p, _, err := saved(ctx, c.Cache, "contents/8/"+repo+"@"+digest+"/"+arch, cache.Forever, func(ctx context.Context) (Contents, error) {
+	p, _, err := saved(ctx, c.Cache, "contents/9/"+repo+"@"+digest+"/"+arch, cache.Forever, func(ctx context.Context) (Contents, error) {
 		var p Contents
 		var err error
 		for _, m := range c.Mirrors {

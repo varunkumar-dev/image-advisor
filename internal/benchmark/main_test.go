@@ -227,3 +227,16 @@ func TestRenderMarkdownScannerErrorAndIncompleteFamily(t *testing.T) {
 		t.Fatalf("missing mixed family row:\n%s", md)
 	}
 }
+
+func TestCorpusDatePinsEvaluationDate(t *testing.T) {
+	fallback := time.Date(2027, 6, 15, 14, 30, 0, 0, time.UTC)
+	if got := corpusDate("2026-12-28", fallback); got != time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC) {
+		t.Errorf("date string: got %v", got)
+	}
+	if got := corpusDate("2026-12-28T18:00:00Z", fallback); got != time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC) {
+		t.Errorf("rfc3339: got %v", got)
+	}
+	if got := corpusDate("", fallback); got != time.Date(2027, 6, 15, 0, 0, 0, 0, time.UTC) {
+		t.Errorf("fallback: got %v", got)
+	}
+}

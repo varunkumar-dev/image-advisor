@@ -218,7 +218,7 @@ func Recommend(s model.Snapshot, r model.Request, asOf time.Time) (model.Result,
 	kept = rank(kept, r.Priority)
 	res.Summary = summary(kept[0], r.Arch, s.KEV != nil)
 	res.Tiebreaker = tiebreaker(kept, r.Priority)
-	res.Why = why(kept, res)
+	res.Why = why(kept, res, r.Priority)
 	for n := range kept {
 		kept[n].SizeMB = shownMB(kept[n].SizeMB) // the exact size decided ties
 	}
@@ -859,13 +859,13 @@ func rivals(ranked []model.Scored) []model.Scored {
 	return ranked[:n]
 }
 
-// passedOver explains a pick that went ahead of images with about the same score
-// or a better one, because those are being attacked.
-func passedOver(ranked []model.Scored) string {
+// passedOver explains a pick that went ahead of attacked images that would
+// otherwise have beaten it under the active ranking rule.
+func passedOver(ranked []model.Scored, priority string) string {
 	pick := ranked[0]
 	var out []string
 	for _, i := range ranked[len(rivals(ranked)):] {
-		if tie(pick.Score, i.Score) {
+		if byScore([]model.Scored{pick, i}, priority)[0].Image == i.Image {
 			out = append(out, fmt.Sprintf("%s (%.1f points)", i.Image, i.Score))
 		}
 	}
@@ -877,9 +877,9 @@ func passedOver(ranked []model.Scored) string {
 
 // why says in a sentence what put the pick first. It needs every ranked image,
 // including those that MaxCandidates leaves out of the answer.
-func why(ranked []model.Scored, res model.Result) string {
+func why(ranked []model.Scored, res model.Result, priority string) string {
 	pick := ranked[0]
-	if over := passedOver(ranked); over != "" {
+	if over := passedOver(ranked, priority); over != "" {
 		return strings.TrimSpace(over + " " + res.Tiebreaker)
 	}
 	if res.Tiebreaker != "" {

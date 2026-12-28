@@ -813,6 +813,37 @@ func TestCleanImageGoesAheadOfAnAttackedOne(t *testing.T) {
 	if res := try("security", flagged, small("better", func(i *model.Image) { i.Platforms[0].SizeMB = 10 })); res.Pick.Image != "python:better" || !strings.HasSuffix(res.Why, "has no vulnerability that is being used in attacks.") {
 		t.Error(res.Why)
 	}
+	// A clean glibc image beating an attacked glibc image by < 3 points still won
+	// on score alone and must not credit the attacked-comes-last rule.
+	cleanClose := small("clean-close", func(i *model.Image) {
+		i.Platforms[0].SizeMB = 50 // size=6.5, security=44.8 (penalty=17) -> 81.3
+		i.Platforms[0].Vulns = []model.Vuln{{ID: "CVE-2", Severity: "MEDIUM", Fixable: true}, {ID: "CVE-3", Severity: "CRITICAL", Fixable: true}, {ID: "CVE-4", Severity: "CRITICAL", Fixable: true}}
+	})
+	attackedLower := small("attacked-lower", func(i *model.Image) {
+		i.Platforms[0].SizeMB = 40 // size=7.0, security=42.9 (penalty=20) -> 79.8
+		i.Platforms[0].Vulns = []model.Vuln{{ID: "CVE-1", Severity: "LOW"}}
+	})
+	if res := try("security", cleanClose, attackedLower); res.Pick.Image != "python:clean-close" || res.Pick.Score <= res.RunnersUp[0].Score || res.Pick.Score-res.RunnersUp[0].Score >= 3 || strings.Contains(res.Why, "goes ahead of") {
+		t.Errorf("clean beat lower attacked on score alone: pick=%+v runner=%+v why=%q", res.Pick, res.RunnersUp[0], res.Why)
+	}
+	// A clean musl image ahead of an attacked glibc image by < 3 points DOES need
+	// the KEV rule under security (glibc tiebreaker would otherwise flip it),
+	// but NOT under size (no glibc tiebreaker).
+	cleanMusl := small("clean-musl", func(i *model.Image) {
+		i.Libc = "musl"
+		i.Platforms[0].SizeMB = 50
+		i.Platforms[0].Vulns = []model.Vuln{{ID: "CVE-2", Severity: "MEDIUM", Fixable: true}, {ID: "CVE-3", Severity: "CRITICAL", Fixable: true}, {ID: "CVE-4", Severity: "CRITICAL", Fixable: true}}
+	})
+	if res := try("security", cleanMusl, attackedLower); res.Pick.Image != "python:clean-musl" || !strings.Contains(res.Why, "goes ahead of python:attacked-lower") {
+		t.Errorf("clean musl vs close attacked glibc (security): pick=%s why=%q", res.Pick.Image, res.Why)
+	}
+	attackedSmaller := small("attacked-smaller", func(i *model.Image) {
+		i.Platforms[0].SizeMB = 50
+		i.Platforms[0].Vulns = []model.Vuln{{ID: "CVE-1", Severity: "LOW"}}
+	})
+	if res := try("size", cleanMusl, attackedSmaller); res.Pick.Image != "python:clean-musl" || res.Pick.Score <= res.RunnersUp[0].Score || strings.Contains(res.Why, "goes ahead of") {
+		t.Errorf("clean musl vs lower attacked glibc (size): pick=%+v runner=%+v why=%q", res.Pick, res.RunnersUp[0], res.Why)
+	}
 	// With nothing else to choose from, it is picked with a warning.
 	if res := try("security", flagged); res.Pick.Image != "python:flagged" || !strings.Contains(strings.Join(res.Warnings, " "), "The pick contains a known-exploited vulnerability") {
 		t.Errorf("%+v", res)

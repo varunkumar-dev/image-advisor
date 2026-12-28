@@ -193,8 +193,12 @@ func printText(w io.Writer, r model.Result) {
 			if e.Date != "" {
 				date = " (" + e.Date + ")"
 			}
-			fmt.Fprintf(w, "Shadow EPSS%s: %d scored, max %.1f%% (fixable %.1f%%, unfixed %.1f%%), %d high-risk (>=10%%). Does not affect score.\n",
-				date, e.Scored, e.MaxScore*100, e.MaxFixable*100, e.MaxUnfixed*100, e.HighRisk)
+			missing := ""
+			if e.Missing > 0 {
+				missing = fmt.Sprintf(", %d unavailable", e.Missing)
+			}
+			fmt.Fprintf(w, "Shadow EPSS%s: %d scored%s, max %.1f%% (fixable %.1f%%, unfixed %.1f%%), %d high-risk (>=10%%). Does not affect score.\n",
+				date, e.Scored, missing, e.MaxScore*100, e.MaxFixable*100, e.MaxUnfixed*100, e.HighRisk)
 		}
 		fmt.Fprintf(w, "Checked for %s. The digest can cover other processor types, which were not checked.\n\n", strings.Join(r.Arch, " and "))
 		fmt.Fprintf(w, "%-34s %6s %9s %7s %8s %11s  %-15s  %s\n", "IMAGE", "SCORE", "SIZE MB", "VULNS", "FIXABLE", "REBUILT", "SUPPORTED UNTIL", "LINUX UNTIL")

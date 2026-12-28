@@ -27,16 +27,16 @@ go run ./internal/benchmark
 
 | Image | OS | Size MB | Pkgs (OSV) | OSV Perm/Fix | Grype Tot/Fix (WontFix/Neg/CPE) | Recall | Sev Agree | EPSS Max / >=10% |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `python:3.15-slim` | debian 13 | 44.5 | 107 (81) | 122 / 3 | 126 / 8 (85/28/8) | 93.7% | 98.3% | 5.8% / 0 |
-| `python:3.15-alpine` | alpine 3.25 | 20.0 | 52 (42) | 8 / 8 | 27 / 13 (0/1/22) | 18.5% | 60.0% | 1.6% / 0 |
-| `python:3.15` | debian 13 | 419.9 | 490 (221) | 567 / 3 | 561 / 8 (249/214/8) | 99.8% | 99.1% | 91.5% / 5 |
+| `python:3.15-slim` | debian 13 | 44.5 | 89 (81) | 122 / 3 | 126 / 8 (85/28/8) | 93.7% | 98.3% | 5.8% / 0 |
+| `python:3.15-alpine` | alpine 3.25 | 20.0 | 34 (42) | 8 / 8 | 27 / 13 (0/1/22) | 18.5% | 60.0% | 1.6% / 0 |
+| `python:3.15` | debian 13 | 419.9 | 472 (221) | 567 / 3 | 561 / 8 (249/214/8) | 99.8% | 99.1% | 91.5% / 5 |
 | `node:26-slim` | debian 13 | 87.2 | 224 (200) | 148 / 28 | 147 / 28 (85/27/0) | 100.0% | 98.6% | 5.8% / 0 |
 | `node:26-alpine` | alpine 3.25 | 63.2 | 163 (155) | 33 / 32 | 33 / 32 (0/0/0) | 100.0% | 93.9% | 1.2% / 0 |
 | `php:8.6` | debian 13 | 188.4 | 169 (94) | 303 / 0 | 300 / 0 (144/134/0) | 100.0% | 99.3% | 73.6% / 1 |
 | `php:8.6-alpine` | alpine 3.25 | 49.7 | 40 (29) | 4 / 4 | 21 / 4 (0/0/17) | 19.0% | 50.0% | 0.4% / 0 |
 | `nginx:1.31` | debian 13 | 64.0 | 152 (116) | 271 / 0 | 268 / 0 (157/73/0) | 100.0% | 99.3% | 73.6% / 2 |
-| `nginx:1.31-alpine-slim` | alpine 3.24 | 8.3 | 26 (26) | 7 / 7 | 7 / 7 (0/0/0) | 100.0% | 57.1% | 0.7% / 0 |
-| `nginx:1.31-alpine` | alpine 3.24 | 28.8 | 89 (89) | 7 / 7 | 25 / 7 (0/0/18) | 28.0% | 57.1% | 0.7% / 0 |
+| `nginx:1.31-alpine-slim` | alpine 3.24 | 8.3 | 21 (26) | 7 / 7 | 7 / 7 (0/0/0) | 100.0% | 57.1% | 0.7% / 0 |
+| `nginx:1.31-alpine` | alpine 3.24 | 28.8 | 72 (89) | 7 / 7 | 25 / 7 (0/0/18) | 28.0% | 57.1% | 0.7% / 0 |
 | `httpd:2.4` | debian 13 | 45.4 | 112 (82) | 236 / 0 | 235 / 0 (147/54/2) | 99.1% | 99.1% | 73.6% / 1 |
 | `httpd:2.4-alpine` | alpine 3.25 | 20.9 | 41 (33) | 4 / 4 | 6 / 4 (0/0/2) | 66.7% | 50.0% | 0.4% / 0 |
 | `haproxy:3.4` | debian 13 | 47.3 | 83 (59) | 119 / 0 | 118 / 0 (85/27/0) | 100.0% | 98.3% | 5.8% / 0 |
@@ -44,19 +44,19 @@ go run ./internal/benchmark
 | `memcached:1.6` | debian 13 | 32.4 | 82 (57) | 121 / 0 | 120 / 0 (86/28/0) | 100.0% | 98.3% | 5.8% / 0 |
 | `memcached:1.6-alpine` | alpine 3.25 | 6.0 | 20 (14) | 4 / 4 | 4 / 4 (0/0/0) | 100.0% | 50.0% | 0.4% / 0 |
 | `redis:8.12` | debian 13 | 59.0 | 78 (55) | 119 / 0 | 119 / 0 (85/27/1) | 99.2% | 98.3% | 5.8% / 0 |
-| `redis:8.12-alpine` | alpine 3.23 | 45.4 | 30 (30) | 6 / 6 | 7 / 6 (0/0/1) | 85.7% | 50.0% | 0.7% / 0 |
+| `redis:8.12-alpine` | alpine 3.23 | 45.4 | 23 (30) | 6 / 6 | 7 / 6 (0/0/1) | 85.7% | 50.0% | 0.7% / 0 |
 | `postgres:19` | debian 13 | 170.0 | 152 (101) | 251 / 66 | 183 / 0 (110/51/0) | 100.0% | 98.9% | 73.6% / 1 |
 | `postgres:19-alpine` | alpine 3.25 | 124.1 | 57 (47) | 71 / 71 | 5 / 5 (0/0/0) | 100.0% | 60.0% | 2.3% / 0 |
 | `golang:1.27` | debian 13 | 317.1 | 208 (121) | 370 / 0 | 367 / 0 (194/143/0) | 100.0% | 99.2% | 91.5% / 4 |
 | `golang:1.27-alpine` | alpine 3.25 | 75.4 | 18 (11) | 4 / 4 | 4 / 4 (0/0/0) | 100.0% | 50.0% | 0.4% / 0 |
-| `eclipse-temurin:25-jre-noble` | ubuntu 24.04 | 104.4 | 151 (301) | 46 / 13 | 44 / 13 (7/1/0) | 100.0% | 100.0% | 2.3% / 0 |
-| `eclipse-temurin:25-jre-alpine` | alpine 3.24 | 78.0 | 55 (55) | 17 / 17 | 22 / 17 (0/0/5) | 77.3% | 82.4% | 0.7% / 0 |
+| `eclipse-temurin:25-jre-noble` | ubuntu 24.04 | 104.4 | 119 (301) | 46 / 13 | 44 / 13 (7/1/0) | 100.0% | 100.0% | 2.3% / 0 |
+| `eclipse-temurin:25-jre-alpine` | alpine 3.24 | 78.0 | 45 (55) | 17 / 17 | 22 / 17 (0/0/5) | 77.3% | 82.4% | 0.7% / 0 |
 
 ### Family pick comparison
 
 | Family | Current Pick (OSV Fixable) | Grype Fixable Pick | Shadow EPSS (OSV) | Shadow EPSS (Grype) |
 | --- | --- | --- | --- | --- |
-| `python` | `python:3.15-slim` (91.3) | `python:3.15-slim` (89.9) | `python:3.15-slim` (89.8) | `python:3.15-slim` (89.3) |
+| `python` | `python:3.15-slim` (91.7) | `python:3.15-slim` (90.3) | `python:3.15-slim` (90.2) | `python:3.15-slim` (89.7) |
 | `node` | `node:26-slim` (57.5) | `node:26-slim` (57.5) | `node:26-slim` (65.4) | `node:26-slim` (65.4) |
 | `php` | `php:8.6` (91.9) | `php:8.6` (91.9) | `php:8.6-alpine` (93.5) | `php:8.6-alpine` (90.6) |
 | `nginx` | `nginx:1.31` (84.4) | `nginx:1.31` (84.4) | `nginx:1.31-alpine-slim` (80.2) | `nginx:1.31-alpine-slim` (77.4) |
@@ -66,7 +66,7 @@ go run ./internal/benchmark
 | `redis` | `redis:8.12` (86.1) | `redis:8.12` (86.1) | `redis:8.12` (82.3) | `redis:8.12` (82.3) |
 | `postgres` | `postgres:19` (51.2) | `postgres:19` (92.3) | `postgres:19` (58.5) | `postgres:19` (86.2) |
 | `golang` | `golang:1.27-alpine` (80.0) | `golang:1.27-alpine` (75.6) | `golang:1.27-alpine` (82.6) | `golang:1.27-alpine` (80.0) |
-| `eclipse-temurin` | `eclipse-temurin:25-jre-noble` (79.5) | `eclipse-temurin:25-jre-noble` (79.5) | `eclipse-temurin:25-jre-noble` (84.8) | `eclipse-temurin:25-jre-noble` (84.8) |
+| `eclipse-temurin` | `eclipse-temurin:25-jre-noble` (80.1) | `eclipse-temurin:25-jre-noble` (80.1) | `eclipse-temurin:25-jre-noble` (85.4) | `eclipse-temurin:25-jre-noble` (85.4) |
 
 ## P2: Shadow FIRST EPSS Findings
 

@@ -600,15 +600,31 @@ func (a *Advisor) attachEPSS(ctx context.Context, s model.Snapshot, r model.Requ
 	ectx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	scores, info, err := src.EPSS(ectx, allIDs)
-	if err != nil {
+	var partial *epss.PartialError
+	if err != nil && !errors.As(err, &partial) {
 		return "FIRST EPSS could not be reached; shadow EPSS data was omitted."
 	}
 	if !r.Offline && info.Stale && !info.At.IsZero() && now.Sub(info.At) > refuseAge {
 		return fmt.Sprintf("FIRST EPSS could not be reached and its saved data from %s is more than 7 days old; shadow EPSS data was omitted.", info.At.UTC().Format("2006-01-02 15:04 UTC"))
 	}
-	var note string
+	var notes []string
 	if !r.Offline && info.Stale && !info.At.IsZero() {
-		note = fmt.Sprintf("FIRST EPSS could not be reached, so saved shadow EPSS data from %s was used.", info.At.UTC().Format("2006-01-02 15:04 UTC"))
+		notes = append(notes, fmt.Sprintf("FIRST EPSS could not be reached, so saved shadow EPSS data from %s was used.", info.At.UTC().Format("2006-01-02 15:04 UTC")))
+	}
+	missingSet := map[string]bool{}
+	if partial != nil && partial.Missing > 0 {
+		for _, id := range partial.MissingIDs {
+			missingSet[strings.ToUpper(id)] = true
+		}
+		noun := "CVEs"
+		if partial.Missing == 1 {
+			noun = "CVE"
+		}
+		if r.Offline {
+			notes = append(notes, fmt.Sprintf("FIRST EPSS shadow data is incomplete offline: %d %s had no saved EPSS score.", partial.Missing, noun))
+		} else {
+			notes = append(notes, fmt.Sprintf("FIRST EPSS could not be reached for %d %s; shadow EPSS summaries use saved data for the rest.", partial.Missing, noun))
+		}
 	}
 	// Record FIRST EPSS as a used source and include its age in OldestData
 	// without putting optional shadow data into the mandatory staleness refusal set.
@@ -616,7 +632,7 @@ func (a *Advisor) attachEPSS(ctx context.Context, s model.Snapshot, r model.Requ
 		ev.add("FIRST EPSS", cache.Info{At: info.At})
 	}
 	summarize := func(sc *model.Scored) {
-		sc.Vulns.EPSS = summarizeEPSS(byImage[sc.Image], scores)
+		sc.Vulns.EPSS = summarizeEPSS(byImage[sc.Image], scores, missingSet)
 	}
 	summarize(res.Pick)
 	for i := range res.RunnersUp {
@@ -625,10 +641,10 @@ func (a *Advisor) attachEPSS(ctx context.Context, s model.Snapshot, r model.Requ
 	for i := range res.OtherCompared {
 		summarize(&res.OtherCompared[i])
 	}
-	return note
+	return strings.Join(notes, " ")
 }
 
-func summarizeEPSS(vulns []model.Vuln, scores map[string]epss.Score) *model.EPSSSummary {
+func summarizeEPSS(vulns []model.Vuln, scores map[string]epss.Score, missing map[string]bool) *model.EPSSSummary {
 	type state struct{ fixable, unfixed bool }
 	seen := map[string]state{}
 	for _, v := range vulns {
@@ -642,6 +658,10 @@ func summarizeEPSS(vulns []model.Vuln, scores map[string]epss.Score) *model.EPSS
 	}
 	out := &model.EPSSSummary{}
 	for id, st := range seen {
+		if missing[strings.ToUpper(id)] {
+			out.Missing++
+			continue
+		}
 		s, ok := scores[id]
 		if !ok {
 			continue

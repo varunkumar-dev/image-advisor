@@ -31,6 +31,11 @@ var languages = map[string]string{"pypi": "PyPI", "npm": "npm", "golang": "Go", 
 // Names that Docker's lists and Syft give the same distribution.
 var osNames = map[string]string{"rockylinux": "rocky", "alma": "almalinux"}
 
+type spdxFile struct {
+	ID   string `json:"SPDXID"`
+	Name string `json:"fileName"`
+}
+
 // Parse reads an SPDX document made by Docker Scout or Syft.
 func Parse(b []byte) (Contents, error) {
 	var doc struct {
@@ -43,12 +48,14 @@ func Parse(b []byte) (Contents, error) {
 				ReferenceLocator string `json:"referenceLocator"`
 			} `json:"externalRefs"`
 		} `json:"packages"`
+		Files         []spdxFile     `json:"files"`
 		Relationships []relationship `json:"relationships"`
 	}
 	if err := json.Unmarshal(b, &doc); err != nil {
 		return Contents{}, fmt.Errorf("read contents list: %w", err)
 	}
 	system, language := map[string]packageurl.PackageURL{}, map[string]packageurl.PackageURL{}
+	systemPkgID := map[string]string{}
 	systemIDs := map[string]bool{}
 	out, other := Contents{Libc: "glibc"}, false
 	for _, p := range doc.Packages {
@@ -62,7 +69,9 @@ func Parse(b []byte) (Contents, error) {
 			}
 			switch {
 			case u.Type == "deb" || u.Type == "apk" || u.Type == "rpm":
-				system[p.ID+r.ReferenceLocator] = u
+				k := p.ID + r.ReferenceLocator
+				system[k] = u
+				systemPkgID[k] = p.ID
 				// A vendor can ship its own package, which the distribution does
 				// not look after.
 				systemIDs[p.ID] = byDistribution.MatchString(p.Supplier + p.Originator)
@@ -94,9 +103,10 @@ func Parse(b []byte) (Contents, error) {
 		out.Libc = "musl"
 	}
 	// Docker Scout emits synthetic source-package entries (without an arch
-	// qualifier) alongside the installed binary packages (which carry arch=).
-	// Track upstream names referenced by arch-qualified binaries so synthetic
-	// source entries are not counted as installed packages.
+	// qualifier) alongside the installed binary packages. Newer lists carry
+	// arch= on binaries (matched by upstreamName); older lists (Scout 1.18.1)
+	// omit arch= but link subpackages to their origin via GENERATED_FROM while
+	// duplicating only the children's files on the synthetic origin.
 	syntheticSources := map[string]bool{}
 	for _, u := range system {
 		if u.Qualifiers.Map()["arch"] != "" {
@@ -105,10 +115,11 @@ func Parse(b []byte) (Contents, error) {
 			}
 		}
 	}
+	syntheticSourceIDs := syntheticSourcePackages(doc.Relationships)
 	pkgs := map[model.Package]bool{}
 	installed := map[model.Package]bool{}
 	covered := false // whether the distribution's own packages will be checked
-	for _, u := range system {
+	for k, u := range system {
 		out.HasShell = out.HasShell || slices.Contains([]string{"bash", "dash", "busybox"}, u.Name)
 		if eco == "" {
 			continue
@@ -121,7 +132,7 @@ func Parse(b []byte) (Contents, error) {
 			for _, p := range sys {
 				pkgs[p], covered = true, true
 			}
-			if u.Qualifiers.Map()["arch"] != "" || !syntheticSources[u.Name] {
+			if u.Qualifiers.Map()["arch"] != "" || (!syntheticSources[u.Name] && !syntheticSourceIDs[systemPkgID[k]]) {
 				installed[installedSystemPackage(eco, u)] = true
 			}
 		}
@@ -130,13 +141,16 @@ func Parse(b []byte) (Contents, error) {
 		out.Problem = "its contents list names no Linux packages that can be checked"
 	}
 	owned := ownedBySystem(doc.Relationships, systemIDs)
+	pipVendored := vendoredPip(doc.Files, doc.Relationships)
 	for id, u := range language {
 		if owned[id] {
 			continue
 		}
 		if p := languagePackage(u); p.Version != "" {
 			pkgs[p] = true
-			installed[p] = true
+			if !pipVendored[id] {
+				installed[p] = true
+			}
 		}
 	}
 	out.PackageCount = len(installed)
@@ -156,6 +170,92 @@ type relationship struct {
 	From string `json:"spdxElementId"`
 	Type string `json:"relationshipType"`
 	To   string `json:"relatedSpdxElement"`
+}
+
+// syntheticSourcePackages finds SPDX package IDs that represent uninstalled
+// origin/source packages in older Docker Scout SBOMs (which omit arch=
+// qualifiers). Such entries are the target of GENERATED_FROM relationships and
+// contain no files outside the files already owned by their binary children.
+func syntheticSourcePackages(rels []relationship) map[string]bool {
+	pkgFiles := map[string]map[string]bool{}
+	genChildren := map[string][]string{}
+	for _, r := range rels {
+		switch r.Type {
+		case "CONTAINS":
+			if strings.HasPrefix(r.To, "SPDXRef-File-") {
+				if pkgFiles[r.From] == nil {
+					pkgFiles[r.From] = map[string]bool{}
+				}
+				pkgFiles[r.From][r.To] = true
+			}
+		case "GENERATED_FROM":
+			genChildren[r.To] = append(genChildren[r.To], r.From)
+		}
+	}
+	out := map[string]bool{}
+	for parent, children := range genChildren {
+		files := pkgFiles[parent]
+		if len(files) == 0 {
+			continue
+		}
+		childFiles := map[string]bool{}
+		for _, ch := range children {
+			for f := range pkgFiles[ch] {
+				childFiles[f] = true
+			}
+		}
+		allCovered := true
+		for f := range files {
+			if !childFiles[f] {
+				allCovered = false
+				break
+			}
+		}
+		if allCovered {
+			out[parent] = true
+		}
+	}
+	return out
+}
+
+// vendoredPip finds SPDX package IDs whose only recorded files live inside
+// pip's bundled _vendor directory (e.g. pip/_vendor/bom.cdx.json). Excluding
+// them from PackageCount (while keeping them in Packages for OSV checks) makes
+// package counts match Syft without losing vulnerability coverage.
+func vendoredPip(files []spdxFile, rels []relationship) map[string]bool {
+	names := map[string]string{}
+	for _, f := range files {
+		if f.ID != "" && f.Name != "" {
+			names[f.ID] = f.Name
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	pkgFiles := map[string][]string{}
+	for _, r := range rels {
+		if r.Type != "OTHER" && r.Type != "CONTAINS" {
+			continue
+		}
+		if fn := names[r.To]; fn != "" {
+			pkgFiles[r.From] = append(pkgFiles[r.From], fn)
+		}
+	}
+	out := map[string]bool{}
+	for id, fns := range pkgFiles {
+		onlyVendor := true
+		for _, fn := range fns {
+			norm := strings.ReplaceAll(fn, "\\", "/")
+			if !strings.Contains(norm, "/pip/_vendor/") && !strings.HasPrefix(norm, "pip/_vendor/") {
+				onlyVendor = false
+				break
+			}
+		}
+		if onlyVendor {
+			out[id] = true
+		}
+	}
+	return out
 }
 
 // ownedBySystem finds the software that the distribution's own packages installed, such
