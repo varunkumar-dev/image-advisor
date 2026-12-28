@@ -949,3 +949,26 @@ func TestMultiArchRoundedScoreTie(t *testing.T) {
 		t.Errorf("rounded arch tie: ScoreByArch=%v ScoredArch=%q", p.ScoreByArch, p.ScoredArch)
 	}
 }
+
+func TestVEXNotAffected(t *testing.T) {
+	img := small("x", func(i *model.Image) {
+		i.Platforms[0].Vulns = []model.Vuln{
+			{ID: "CVE-2026-1", Severity: "CRITICAL", Fixable: true},
+			{ID: "CVE-2026-2", Severity: "HIGH", Fixable: false},
+		}
+		// CVE-2026-1 is suppressed; CVE-2026-999 is not in the image and must not clutter NotAffected.
+		i.Platforms[0].NotAffected = []string{"CVE-2026-1", "CVE-2026-999"}
+	})
+	s := snap(img)
+	s.KEV = []string{"CVE-2026-1"} // would have rejected img without VEX
+	res := run(t, s, model.Request{})
+	if res.Pick == nil || res.Pick.Breakdown.Security != 60 {
+		t.Fatalf("VEX did not exempt not_affected CVE: %+v", res)
+	}
+	if res.Pick.Vulns.Total != 1 || res.Pick.Vulns.Fixable != 0 || !slices.Equal(res.Pick.Vulns.NotAffected, []string{"CVE-2026-1"}) {
+		t.Fatalf("unexpected vulns: %+v", res.Pick.Vulns)
+	}
+	if !strings.Contains(strings.Join(res.Warnings, "\n"), "OpenVEX excluded 1 vulnerabilities as not_affected on python:x: CVE-2026-1.") {
+		t.Fatalf("missing VEX warning: %v", res.Warnings)
+	}
+}

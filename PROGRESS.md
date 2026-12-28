@@ -11,14 +11,17 @@ What is done, what is not, and how the results compare with Trivy.
 - **Live lookups** for all Docker Official Images. They replaced the saved scans.
 - **Ready-made downloads.** The Release workflow, started by hand with a version number, builds them for macOS, Linux and Windows, with the licences of the code they contain, and puts them in a draft release, along with one MCP bundle for all systems and its entry for the MCP registry. Publishing the draft makes the version tag and lists the version in the MCP registry.
 - **Eight reviews**, on 25 and 26 December 2026. Every finding that held up is fixed. Most were about missing, old or mismatched data making an image look better than it is.
+- **Scoring P0–P3 improvements**, on 27 and 28 December 2026:
+  - **P0:** Separated deduplicated installed package counts (`PackageCount`, filtering out Docker Scout synthetic source entries, Rocky RPM doubles, and Ubuntu Pro copies) from OSV lookup packages; added Linux OS EOL to support scoring, narrowed the tiebreaker, and promoted Debian `high` urgency to `CRITICAL` when CVSS >= 9.0.
+  - **P1:** Added a repeatable fixed-digest benchmark harness (`go run ./internal/benchmark`) with 24 pinned builds across 11 families (`testdata/benchmark-digests.json`). Results against Grype (`docs/benchmark-2026-12-28.md`): 97.2% recall, 98.0% severity agreement, 11/11 family pick parity.
+  - **P2:** Added FIRST EPSS shadow-mode enrichment (`internal/epss`, `--epss` CLI flag). Confirmed 88.3% of unfixed CVEs sit below 1% EPSS, while old `unimportant` CVEs like `CVE-2011-3389` (73.6% EPSS) confirm EPSS must stay shadow-only without applicability filtering.
+  - **P3:** Evaluated public VEX sources (0/24 Docker Official Images attach OpenVEX attestations today; Canonical's VEX is an 88 MB tarball) and added zero-infra OpenVEX v0.2.0 support (`internal/vex`, OCI attestation reader in `internal/live`, and transparent `--vex` CLI flag).
 
 ## Not done
 
 - Try the downloads on Intel Macs, Windows and Linux ARM. They are built and checked, but not run. The Linux one for Intel and AMD runs in every check, and a reviewer ran the one for Apple silicon.
 - Sign the Mac and Windows programs.
 - Check for vulnerable dependencies automatically.
-- Publish the comparison with Trivy in a form that others can repeat.
-- Confirm the `balanced` and `size` weights. The current ones are a first proposal.
 - Check an image that a project already uses, and compare it with a newer one.
 
 ## Comparison with Trivy

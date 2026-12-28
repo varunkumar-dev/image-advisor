@@ -13,10 +13,12 @@ import (
 
 	"github.com/varunkumar-dev/image-advisor/internal/cache"
 	"github.com/varunkumar-dev/image-advisor/internal/engine"
+	"github.com/varunkumar-dev/image-advisor/internal/epss"
 	"github.com/varunkumar-dev/image-advisor/internal/live"
 	"github.com/varunkumar-dev/image-advisor/internal/model"
 	"github.com/varunkumar-dev/image-advisor/internal/official"
 	"github.com/varunkumar-dev/image-advisor/internal/osv"
+	"github.com/varunkumar-dev/image-advisor/internal/vex"
 )
 
 const (
@@ -34,6 +36,12 @@ type Source interface {
 	Digest(ctx context.Context, repo, tag string) (string, cache.Info, error)
 	Contents(ctx context.Context, repo, digest, arch string) (live.Contents, error)
 	Vulns(ctx context.Context, pkgs []model.Package) (found []model.Vuln, complete bool, info cache.Info, err error)
+}
+
+// EPSSSource is an optional extension of Source that provides shadow-mode FIRST
+// EPSS scores. Shadow data is attached after ranking so it never alters picks.
+type EPSSSource interface {
+	EPSS(ctx context.Context, cves []string) (map[string]epss.Score, cache.Info, error)
 }
 
 // Advisor answers requests.
@@ -95,6 +103,16 @@ func (a *Advisor) Recommend(ctx context.Context, req model.Request) (model.Resul
 	asOf := now.Truncate(24 * time.Hour)
 	ev := &evidence{stale: map[string]time.Time{}, used: map[string]bool{}}
 
+	var localVEX []vex.Document
+	if r.VEXPath != "" {
+		doc, err := vex.LoadFile(r.VEXPath)
+		if err != nil {
+			return model.Result{}, err
+		}
+		localVEX = append(localVEX, doc)
+		ev.add("OpenVEX", cache.Info{At: now})
+	}
+
 	s, support, err := a.describe(ctx, r.Family, asOf, ev)
 	if err != nil {
 		return model.Result{}, err
@@ -104,12 +122,17 @@ func (a *Advisor) Recommend(ctx context.Context, req model.Request) (model.Resul
 	var notes []string
 	var skipped []model.Image
 	if !s.Families[r.Family].Deprecated {
-		notes, skipped = a.lookInside(ctx, &s, r, support, asOf, ev)
+		notes, skipped = a.lookInside(ctx, &s, r, support, localVEX, asOf, ev)
 	}
 	s.CheckedAt = a.Now().UTC().Format(time.RFC3339)
 	res, err := engine.Recommend(s, r, asOf)
 	if err != nil {
 		return res, err
+	}
+	if r.ShadowEPSS && res.Pick != nil {
+		if note := a.attachEPSS(ctx, s, r.Arch, &res, ev); note != "" {
+			notes = append(notes, note)
+		}
 	}
 	if res.Pick == nil {
 		// Nothing fits so far, which is not the same as nothing fitting.
@@ -242,7 +265,7 @@ func (a *Advisor) describe(ctx context.Context, family string, asOf time.Time, e
 
 // lookInside fills in the images that could be recommended. An image that
 // cannot be checked is listed as unsupported.
-func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Request, support map[string][]model.Cycle, asOf time.Time, ev *evidence) (notes []string, skipped []model.Image) {
+func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Request, support map[string][]model.Cycle, localVEX []vex.Document, asOf time.Time, ev *evidence) (notes []string, skipped []model.Image) {
 	todo := engine.Candidates(*s, r, asOf)
 	if len(todo) > maxLookups {
 		notes = append(notes, fmt.Sprintf("%d images fit the request; the first %d were compared, newest version first. Set version to narrow it down.", len(todo), maxLookups))
@@ -285,7 +308,7 @@ func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Req
 			s.Images = slices.Delete(s.Images, at, at+1)
 		}
 	}
-	results := a.look(ctx, todo, r.Arch, support, asOf, ev, 0, report)
+	results := a.look(ctx, todo, r.Arch, support, localVEX, asOf, ev, 0, report)
 	settle(todo, results)
 
 	// Another distribution release can fit where the usual one does not, or be
@@ -320,7 +343,7 @@ func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Req
 			break
 		}
 		s.Images = append(s.Images, others...)
-		settle(others, a.look(ctx, others, r.Arch, support, asOf, ev, looked, report))
+		settle(others, a.look(ctx, others, r.Arch, support, localVEX, asOf, ev, looked, report))
 		looked += len(others)
 		found = slices.ContainsFunc(s.Images, good)
 	}
@@ -351,7 +374,7 @@ type outcome struct {
 
 // look fills in several images at the same time. before is the number of images
 // that an earlier call has done.
-func (a *Advisor) look(ctx context.Context, images []model.Image, archs []string, support map[string][]model.Cycle, asOf time.Time, ev *evidence, before int, report func(done, total int)) []outcome {
+func (a *Advisor) look(ctx context.Context, images []model.Image, archs []string, support map[string][]model.Cycle, localVEX []vex.Document, asOf time.Time, ev *evidence, before int, report func(done, total int)) []outcome {
 	results := make([]outcome, len(images))
 	report(before, before+len(images))
 	var (
@@ -364,7 +387,7 @@ func (a *Advisor) look(ctx context.Context, images []model.Image, archs []string
 		go func() {
 			defer wg.Done()
 			o := &results[n]
-			o.problem, o.err = a.fill(ctx, &images[n], archs, support, asOf, ev)
+			o.problem, o.err = a.fill(ctx, &images[n], archs, support, localVEX, asOf, ev)
 			mu.Lock()
 			defer mu.Unlock()
 			done++
@@ -388,7 +411,7 @@ func firstLine(err error) string {
 var errIncomplete = errors.New("not every vulnerability detail could be read; ask again in a minute")
 
 // fill looks up the digest, the contents and the vulnerabilities of an image.
-func (a *Advisor) fill(ctx context.Context, img *model.Image, archs []string, support map[string][]model.Cycle, asOf time.Time, ev *evidence) (problem string, err error) {
+func (a *Advisor) fill(ctx context.Context, img *model.Image, archs []string, support map[string][]model.Cycle, localVEX []vex.Document, asOf time.Time, ev *evidence) (problem string, err error) {
 	digest, info, err := a.Source.Digest(ctx, img.Repo, img.Tag)
 	if err != nil {
 		return "", err
@@ -450,6 +473,18 @@ func (a *Advisor) fill(ctx context.Context, img *model.Image, archs []string, su
 		img.Platforms[n] = c.Platform
 		img.Platforms[n].PackageCount = c.PackageCount
 		img.Platforms[n].Packages = c.Packages
+		if len(c.VEX) > 0 || len(localVEX) > 0 {
+			docs := append(slices.Clone(c.VEX), localVEX...)
+			if len(c.VEX) > 0 {
+				ev.add("OpenVEX", info)
+			}
+			img.Platforms[n].NotAffected = vex.NotAffected(docs, vex.Target{
+				Repo:           img.Repo,
+				Tag:            img.Tag,
+				IndexDigest:    digest,
+				PlatformDigest: c.Platform.Digest,
+			})
+		}
 		systems, versions, libcs = append(systems, c.OS), append(versions, c.OSVersion), append(libcs, c.Libc)
 		img.HasShell = img.HasShell && c.HasShell
 		line := official.Line(c.OSVersion, support[distributions[c.OS]])
@@ -466,4 +501,105 @@ func (a *Advisor) fill(ctx context.Context, img *model.Image, archs []string, su
 func each(values []string) string {
 	slices.Sort(values)
 	return strings.Join(slices.Compact(values), " and ")
+}
+
+// attachEPSS enriches ranked images with shadow-mode FIRST EPSS summaries after
+// ranking has finished. Failures never block or alter a recommendation.
+func (a *Advisor) attachEPSS(ctx context.Context, s model.Snapshot, archs []string, res *model.Result, ev *evidence) string {
+	src, ok := a.Source.(EPSSSource)
+	if !ok {
+		return ""
+	}
+	byImage := map[string][]model.Vuln{}
+	for _, img := range s.Images {
+		var vs []model.Vuln
+		for _, p := range img.Platforms {
+			if slices.Contains(archs, p.Arch) {
+				for _, v := range p.Vulns {
+					if !slices.Contains(p.NotAffected, v.ID) {
+						vs = append(vs, v)
+					}
+				}
+			}
+		}
+		byImage[img.Ref()] = vs
+	}
+	var allIDs []string
+	collect := func(sc *model.Scored) {
+		for _, v := range byImage[sc.Image] {
+			allIDs = append(allIDs, v.ID)
+		}
+	}
+	collect(res.Pick)
+	for i := range res.RunnersUp {
+		collect(&res.RunnersUp[i])
+	}
+	for i := range res.OtherCompared {
+		collect(&res.OtherCompared[i])
+	}
+	if len(allIDs) == 0 {
+		return ""
+	}
+	ectx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	scores, info, err := src.EPSS(ectx, allIDs)
+	if err != nil {
+		return "FIRST EPSS could not be reached; shadow EPSS data was omitted."
+	}
+	if !info.At.IsZero() {
+		ev.add("FIRST EPSS", info)
+	}
+	summarize := func(sc *model.Scored) {
+		sc.Vulns.EPSS = summarizeEPSS(byImage[sc.Image], scores)
+	}
+	summarize(res.Pick)
+	for i := range res.RunnersUp {
+		summarize(&res.RunnersUp[i])
+	}
+	for i := range res.OtherCompared {
+		summarize(&res.OtherCompared[i])
+	}
+	return ""
+}
+
+func summarizeEPSS(vulns []model.Vuln, scores map[string]epss.Score) *model.EPSSSummary {
+	type state struct{ fixable, unfixed bool }
+	seen := map[string]state{}
+	for _, v := range vulns {
+		st := seen[v.ID]
+		if v.Fixable {
+			st.fixable = true
+		} else {
+			st.unfixed = true
+		}
+		seen[v.ID] = st
+	}
+	out := &model.EPSSSummary{}
+	for id, st := range seen {
+		s, ok := scores[id]
+		if !ok {
+			continue
+		}
+		out.Scored++
+		if s.Date > out.Date {
+			out.Date = s.Date
+		}
+		out.MaxScore = max(out.MaxScore, s.EPSS)
+		if s.EPSS >= epss.HighRiskThreshold {
+			out.HighRisk++
+		}
+		if st.fixable {
+			out.MaxFixable = max(out.MaxFixable, s.EPSS)
+			if s.EPSS >= epss.HighRiskThreshold {
+				out.HighRiskFixable++
+			}
+		}
+		if st.unfixed {
+			out.MaxUnfixed = max(out.MaxUnfixed, s.EPSS)
+			if s.EPSS >= epss.HighRiskThreshold {
+				out.HighRiskUnfixed++
+			}
+		}
+	}
+	return out
 }

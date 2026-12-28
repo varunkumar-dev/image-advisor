@@ -161,6 +161,8 @@ Only `--family` is required. AI coding agents have the same options, written wit
 | `--sources` | `official,verified` | Allowed publishers. Every image covered today is official, so this changes nothing yet |
 | `--use-case` | | What the image is for. It's only repeated in the answer |
 | `--offline` | off | Use only what earlier requests saved |
+| `--epss` | off | Attach shadow-mode FIRST EPSS exploit probabilities (CLI only; does not affect scores or ranking) |
+| `--vex` | | Path to an OpenVEX v0.2.0 JSON file marking inapplicable vulnerabilities as `not_affected` (CLI only; always reported in `not_affected` and warnings) |
 | `--json` | off | Print the full answer as JSON. Command line only |
 
 Some common names work as shortcuts for `--family`:
@@ -232,6 +234,7 @@ There's no saved scan and no list of images to maintain. Each request asks these
 | What's inside it, how big is it, when was it built? | A mirror of Docker Hub run by Google or Amazon, or Docker Hub itself | Never; a build doesn't change |
 | Which vulnerabilities does it have? | [OSV](https://osv.dev), plus Go's vulnerability index for the exact names of Go modules | 1 hour |
 | Are any being used in attacks? | [CISA](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | 1 hour |
+| How likely are they to be exploited? *(optional `--epss` shadow mode)* | [FIRST EPSS](https://www.first.org/epss/data) | 1 day |
 | How long is it supported? | [endoflife.date](https://endoflife.date) | 6 hours |
 
 It also asks GitHub whether there is a [newer version](#update) of image-advisor, and saves the answer for a day. That has no effect on the choice.
@@ -248,11 +251,9 @@ Docker publishes a list of contents with about three quarters of the images. For
 
 ## How accurate it is
 
-On 24 December 2026 we compared it with a full [Trivy](https://github.com/aquasecurity/trivy) scan of the same builds, using 169 images from across the Official Images. It found 97.6% of the vulnerabilities Trivy did, not counting Debian entries that only have a temporary ID.
+On 28 December 2026 we benchmarked the current scoring pipeline against [Grype](https://github.com/anchore/grype) on 24 fixed `amd64` digests across 11 official image families (`go run ./internal/benchmark`; see [docs/benchmark-2026-12-28.md](docs/benchmark-2026-12-28.md)). Permanent-ID recall was **97.2%**, severity agreement on shared CVEs rose to **98.0%** (98.3%–100% on Debian and Ubuntu), and OSV vs. Grype agreed on the winning image in **11 of 11 families**.
 
-That comparison looked for misses, not false alarms, and there were many of those on Ubuntu images. After fixing them, we compared 32 Ubuntu-based images again on 25 December 2026. It found 98.9% of the vulnerabilities Trivy did. Of those it called fixable, 29 were not fixable according to Trivy, down from 335, and all 29 are in one image, `gradle`.
-
-About a quarter of the shared findings have a different severity, because the two use different sources. Scores can differ from Trivy-based ones, but every image in a comparison is rated the same way.
+Earlier, on 24 December 2026, we compared it with a full [Trivy](https://github.com/aquasecurity/trivy) scan of 169 images from across the Official Images (97.6% permanent-ID recall; 98.9% on 32 Ubuntu images after the 25 December fix).
 
 ## What it can't do
 

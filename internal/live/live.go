@@ -22,10 +22,12 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 
 	"github.com/varunkumar-dev/image-advisor/internal/cache"
+	"github.com/varunkumar-dev/image-advisor/internal/epss"
 	"github.com/varunkumar-dev/image-advisor/internal/model"
 	"github.com/varunkumar-dev/image-advisor/internal/official"
 	"github.com/varunkumar-dev/image-advisor/internal/osv"
 	"github.com/varunkumar-dev/image-advisor/internal/sbom"
+	"github.com/varunkumar-dev/image-advisor/internal/vex"
 )
 
 const (
@@ -37,9 +39,10 @@ const (
 
 // Client reads the live sources.
 type Client struct {
-	HTTP  *http.Client
-	Cache *cache.Cache
-	OSV   *osv.Client
+	HTTP       *http.Client
+	Cache      *cache.Cache
+	OSV        *osv.Client
+	EPSSClient *epss.Client
 
 	LibraryURL, NotesURL, SupportURL, GoURL string
 	KEVURLs                                 []string // the same list, in the order to try
@@ -52,7 +55,7 @@ type Client struct {
 
 // New returns a client for the public sources.
 func New(h *http.Client, c *cache.Cache) *Client {
-	return &Client{HTTP: h, Cache: c, OSV: osv.New(h, c), Generate: sbom.Generate,
+	return &Client{HTTP: h, Cache: c, OSV: osv.New(h, c), EPSSClient: epss.New(h, c), Generate: sbom.Generate,
 		LibraryURL: "https://codeload.github.com/docker-library/official-images/tar.gz/refs/heads/master",
 		NotesURL:   "https://raw.githubusercontent.com/docker-library/docs/master/",
 		SupportURL: "https://endoflife.date/api/v1/products/full",
@@ -242,13 +245,14 @@ func (c *Client) Digest(ctx context.Context, repo, tag string) (string, cache.In
 type Contents struct {
 	Platform model.Platform
 	sbom.Contents
+	VEX []vex.Document `json:"vex,omitempty"`
 }
 
 // Contents describes one platform of an image. It never changes for a digest,
 // so it is looked up once. The number in the key goes up when sbom.Parse or what
 // is kept changes, so that data saved the old way is not used.
 func (c *Client) Contents(ctx context.Context, repo, digest, arch string) (Contents, error) {
-	p, _, err := saved(ctx, c.Cache, "contents/7/"+repo+"@"+digest+"/"+arch, cache.Forever, func(ctx context.Context) (Contents, error) {
+	p, _, err := saved(ctx, c.Cache, "contents/8/"+repo+"@"+digest+"/"+arch, cache.Forever, func(ctx context.Context) (Contents, error) {
 		var p Contents
 		var err error
 		for _, m := range c.Mirrors {
@@ -293,12 +297,13 @@ func (c *Client) contents(ctx context.Context, repo, digest, arch string) (Conte
 
 	// The list is read alongside the image's own details, to save time.
 	var doc []byte
+	var vexDocs []vex.Document
 	var docErr error
 	docRead := make(chan struct{})
 	go func() {
 		defer close(docRead)
 		if record.Hex != "" {
-			doc, docErr = published(idx, record, image)
+			doc, vexDocs, docErr = published(idx, record, image)
 		}
 	}()
 
@@ -329,50 +334,64 @@ func (c *Client) contents(ctx context.Context, repo, digest, arch string) (Conte
 		}
 	}
 	p.Contents, err = sbom.Parse(doc)
+	p.VEX = vexDocs
 	return p, err
 }
 
-// published returns the contents list Docker attached to an image, or nil when
-// there is none or it says that it is about other images.
-func published(idx v1.ImageIndex, record, image v1.Hash) ([]byte, error) {
+// published returns the SPDX contents list and any OpenVEX attestations Docker
+// attached to an image, or nil when there are none or they are about other images.
+func published(idx v1.ImageIndex, record, image v1.Hash) ([]byte, []vex.Document, error) {
 	im, err := idx.Image(record)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	mf, err := im.Manifest()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	var spdxDoc []byte
+	var vexDocs []vex.Document
 	for _, l := range mf.Layers {
-		if l.Annotations["in-toto.io/predicate-type"] != "https://spdx.dev/Document" {
+		pt := l.Annotations["in-toto.io/predicate-type"]
+		if pt != "https://spdx.dev/Document" && pt != vex.PredicateType {
 			continue
 		}
 		layer, err := im.LayerByDigest(l.Digest)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		r, err := layer.Compressed()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		defer r.Close()
 		var doc struct {
 			Subject []struct {
 				Digest map[string]string
 			}
 			Predicate json.RawMessage
 		}
-		if err := json.NewDecoder(io.LimitReader(r, maxSBOM)).Decode(&doc); err != nil {
-			return nil, fmt.Errorf("read contents list: %w", err)
+		err = json.NewDecoder(io.LimitReader(r, maxSBOM)).Decode(&doc)
+		r.Close()
+		if err != nil {
+			if pt == vex.PredicateType {
+				continue // ignore malformed optional VEX attestation
+			}
+			return nil, nil, fmt.Errorf("read contents list: %w", err)
 		}
 		// Some lists name no image. The index still says which one they are for.
 		about := func(s struct{ Digest map[string]string }) bool { return s.Digest[image.Algorithm] == image.Hex }
 		if len(doc.Subject) > 0 && !slices.ContainsFunc(doc.Subject, about) {
-			return nil, nil
+			continue
 		}
-		return doc.Predicate, nil
+		if pt == "https://spdx.dev/Document" && spdxDoc == nil {
+			spdxDoc = doc.Predicate
+		} else if pt == vex.PredicateType {
+			if vd, err := vex.Parse(doc.Predicate); err == nil {
+				vexDocs = append(vexDocs, vd)
+			}
+		}
 	}
-	return nil, nil
+	return spdxDoc, vexDocs, nil
 }
 
 // created is the build date, or "" when the image hides it behind a fixed one.
@@ -439,4 +458,12 @@ func (c *Client) Vulns(ctx context.Context, pkgs []model.Package) (found []model
 		info = info.Oldest(goInfo)
 	}
 	return found, complete && goErr == nil, info, err
+}
+
+// EPSS returns shadow-mode FIRST EPSS scores for the given CVE IDs.
+func (c *Client) EPSS(ctx context.Context, cves []string) (map[string]epss.Score, cache.Info, error) {
+	if c.EPSSClient == nil {
+		return nil, cache.Info{}, nil
+	}
+	return c.EPSSClient.Scores(ctx, cves)
 }

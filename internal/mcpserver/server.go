@@ -50,7 +50,21 @@ func New(a *advisor.Advisor, version string) *mcp.Server {
 					Message: fmt.Sprintf("Checked %d of %d images", done, total), Progress: float64(done), Total: float64(total)})
 			})
 		}
-		res, err := a.Recommend(ctx, model.Request(in))
+		res, err := a.Recommend(ctx, model.Request{
+			UseCase:       in.UseCase,
+			Family:        in.Family,
+			Version:       in.Version,
+			Variant:       in.Variant,
+			Arch:          in.Arch,
+			Libc:          in.Libc,
+			OS:            in.OS,
+			NeedsShell:    in.NeedsShell,
+			Sources:       in.Sources,
+			MaxCandidates: in.MaxCandidates,
+			MaxSizeMB:     in.MaxSizeMB,
+			Priority:      in.Priority,
+			Offline:       in.Offline,
+		})
 		if err != nil {
 			return nil, model.Result{}, err
 		}

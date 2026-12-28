@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/varunkumar-dev/image-advisor/internal/cache"
+	"github.com/varunkumar-dev/image-advisor/internal/epss"
 	"github.com/varunkumar-dev/image-advisor/internal/live"
 	"github.com/varunkumar-dev/image-advisor/internal/livetest"
 	"github.com/varunkumar-dev/image-advisor/internal/model"
@@ -323,7 +326,7 @@ func TestEveryProcessorTypeHasToFit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		problem, err := a.fill(ctx, &img, []string{"amd64", "arm64"}, support, now, &evidence{stale: map[string]time.Time{}, used: map[string]bool{}})
+		problem, err := a.fill(ctx, &img, []string{"amd64", "arm64"}, support, nil, now, &evidence{stale: map[string]time.Time{}, used: map[string]bool{}})
 		if err != nil || problem != "" || img.HasShell || !img.OSEnded || img.OS != "alpine and debian" || img.Libc != "glibc and musl" || img.Platforms[0].PackageCount == 0 || len(img.Platforms[0].Packages) == 0 {
 			t.Errorf("%s: %v %q %+v", odd, err, problem, img)
 		}
@@ -550,7 +553,7 @@ func TestLinuxSupportCoversEveryProcessorType(t *testing.T) {
 		}
 		support["alpine"] = []model.Cycle{{Name: "3.9", EOL: x.eol}}
 		img := model.Image{Repo: "python", Tag: "3.13-slim", Platforms: []model.Platform{{Arch: "amd64"}, {Arch: "arm64"}}}
-		if _, err := advise(s).fill(ctx, &img, []string{"amd64", "arm64"}, support, now, &evidence{stale: map[string]time.Time{}, used: map[string]bool{}}); err != nil || img.OSEOL != x.want {
+		if _, err := advise(s).fill(ctx, &img, []string{"amd64", "arm64"}, support, nil, now, &evidence{stale: map[string]time.Time{}, used: map[string]bool{}}); err != nil || img.OSEOL != x.want {
 			t.Errorf("%q: got %q, %v", x.eol, img.OSEOL, err)
 		}
 	}
@@ -572,5 +575,90 @@ func TestUpdateCheckNeverHoldsUpAnAnswer(t *testing.T) {
 	}
 	if took := time.Since(start); took > 20*time.Second {
 		t.Errorf("took %s", took)
+	}
+}
+
+type withEPSS struct {
+	*live.Client
+	scores map[string]epss.Score
+	err    error
+}
+
+func (w withEPSS) EPSS(context.Context, []string) (map[string]epss.Score, cache.Info, error) {
+	if w.err != nil {
+		return nil, cache.Info{}, w.err
+	}
+	return w.scores, cache.Info{At: now}, nil
+}
+
+func TestEPSSShadowModeDoesNotChangeRanking(t *testing.T) {
+	c := livetest.New(t).Client(t.TempDir())
+	base, err := advise(c).Recommend(ctx, model.Request{Family: "python"})
+	if err != nil || base.Pick == nil {
+		t.Fatalf("%v %+v", err, base)
+	}
+	if base.Pick.Vulns.EPSS != nil {
+		t.Fatalf("EPSS present without ShadowEPSS: %+v", base.Pick.Vulns.EPSS)
+	}
+
+	s := withEPSS{
+		Client: c,
+		scores: map[string]epss.Score{
+			"CVE-2026-1000": {CVE: "CVE-2026-1000", EPSS: 0.42, Percentile: 0.97, Date: "2026-12-27"},
+		},
+	}
+	shadow, err := advise(s).Recommend(ctx, model.Request{Family: "python", ShadowEPSS: true})
+	if err != nil || shadow.Pick == nil {
+		t.Fatalf("%v %+v", err, shadow)
+	}
+	if shadow.Pick.Image != base.Pick.Image || shadow.Pick.Score != base.Pick.Score || shadow.RunnersUp[0].Score != base.RunnersUp[0].Score {
+		t.Fatalf("shadow EPSS altered ranking/score: base=%+v shadow=%+v", base.Pick, shadow.Pick)
+	}
+	e := shadow.RunnersUp[0].Vulns.EPSS
+	if e == nil || e.Scored != 1 || e.MaxScore != 0.42 || e.MaxFixable != 0.42 || e.HighRisk != 1 || e.HighRiskFixable != 1 || e.Date != "2026-12-27" {
+		t.Fatalf("unexpected EPSS summary: %+v", e)
+	}
+	if !slices.Contains(shadow.Freshness.Sources, "FIRST EPSS") {
+		t.Fatalf("missing FIRST EPSS in freshness sources: %v", shadow.Freshness.Sources)
+	}
+
+	// EPSS failures must never fail a recommendation.
+	down, err := advise(withEPSS{Client: c, err: errors.New("timeout")}).Recommend(ctx, model.Request{Family: "python", ShadowEPSS: true})
+	if err != nil || down.Pick == nil || down.Pick.Image != base.Pick.Image || !strings.Contains(strings.Join(down.Warnings, "\n"), "FIRST EPSS could not be reached") {
+		t.Fatalf("EPSS failure broke recommendation: %v %+v", err, down)
+	}
+}
+
+func TestLocalVEXFile(t *testing.T) {
+	c := livetest.New(t).Client(t.TempDir())
+	vexPath := filepath.Join(t.TempDir(), "app.vex.json")
+	doc := `{
+		"@context": "https://openvex.dev/ns/v0.2.0",
+		"@id": "https://example.org/vex/local",
+		"author": "test",
+		"timestamp": "2026-12-24T00:00:00Z",
+		"version": 1,
+		"statements": [{
+			"vulnerability": {"name": "CVE-2026-1000"},
+			"products": [{"@id": "python:3.13-slim"}],
+			"status": "not_affected",
+			"justification": "vulnerable_code_not_present"
+		}]
+	}`
+	if err := os.WriteFile(vexPath, []byte(doc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := advise(c).Recommend(ctx, model.Request{Family: "python", Libc: "glibc", VEXPath: vexPath})
+	if err != nil || res.Pick == nil {
+		t.Fatalf("%v %+v", err, res)
+	}
+	if res.Pick.Vulns.Total != 0 || !slices.Equal(res.Pick.Vulns.NotAffected, []string{"CVE-2026-1000"}) {
+		t.Fatalf("VEX did not suppress CVE-2026-1000 cleanly: %+v", res.Pick.Vulns)
+	}
+	if !strings.Contains(strings.Join(res.Warnings, "\n"), "OpenVEX excluded 1 vulnerabilities") {
+		t.Fatalf("missing transparent VEX warning: %v", res.Warnings)
+	}
+	if _, err := advise(c).Recommend(ctx, model.Request{Family: "python", VEXPath: filepath.Join(t.TempDir(), "missing.json")}); err == nil {
+		t.Fatal("accepted missing VEX file")
 	}
 }

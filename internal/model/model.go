@@ -87,6 +87,7 @@ type Platform struct {
 	PackageCount int       `json:"package_count,omitempty"`
 	Packages     []Package `json:"packages"`
 	Vulns        []Vuln    `json:"vulns"`
+	NotAffected  []string  `json:"not_affected,omitempty"` // CVE IDs asserted not_affected via OpenVEX
 }
 
 // Package is an installed package, named as OSV names it.
@@ -123,6 +124,8 @@ type Request struct {
 	MaxSizeMB     float64  `json:"max_size_mb,omitempty"`
 	Priority      string   `json:"priority,omitempty"`
 	Offline       bool     `json:"offline,omitempty"`
+	ShadowEPSS    bool     `json:"shadow_epss,omitempty"`
+	VEXPath       string   `json:"vex_path,omitempty"`
 }
 
 // Result is the answer to a Request.
@@ -203,6 +206,19 @@ func (c *VulnCount) Add(v Vuln) {
 	}
 }
 
+// EPSSSummary is shadow-mode exploit-prediction telemetry from FIRST EPSS.
+// It is recorded for evaluation and never alters scores or rankings.
+type EPSSSummary struct {
+	Scored          int     `json:"scored"`
+	MaxScore        float64 `json:"max_score"`
+	MaxFixable      float64 `json:"max_fixable,omitempty"`
+	MaxUnfixed      float64 `json:"max_unfixed,omitempty"`
+	HighRisk        int     `json:"high_risk"`
+	HighRiskFixable int     `json:"high_risk_fixable,omitempty"`
+	HighRiskUnfixed int     `json:"high_risk_unfixed,omitempty"`
+	Date            string  `json:"date,omitempty"`
+}
+
 // VulnSummary covers every requested processor type. One that is in several of
 // them counts once, as fixable if any of them has a fix. A critical or high one
 // counts as unfixed if it is that bad, without a fix, on any of them.
@@ -210,8 +226,10 @@ type VulnSummary struct {
 	VulnCount
 	// PartlyFixable is how many of the fixable ones have no fix for some of the
 	// packages or processor types they affect.
-	PartlyFixable  int      `json:"partly_fixable,omitempty"`
-	KnownExploited []string `json:"known_exploited"`
+	PartlyFixable  int          `json:"partly_fixable,omitempty"`
+	KnownExploited []string     `json:"known_exploited"`
+	NotAffected    []string     `json:"not_affected,omitempty"`
+	EPSS           *EPSSSummary `json:"epss,omitempty"`
 	// ByArch is left out when there is only one processor type.
 	ByArch map[string]VulnCount `json:"by_arch,omitempty"`
 }

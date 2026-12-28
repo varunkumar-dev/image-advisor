@@ -160,6 +160,8 @@ func recommend(ctx context.Context, args []string, out io.Writer) error {
 	f.Float64Var(&r.MaxSizeMB, "max-size-mb", 0, "largest compressed download (0 = no limit)")
 	f.StringVar(&r.Priority, "priority", "security", "security, balanced or size")
 	f.BoolVar(&r.Offline, "offline", false, "use only what earlier requests saved")
+	f.BoolVar(&r.ShadowEPSS, "epss", false, "include shadow-mode FIRST EPSS scores (does not affect ranking)")
+	f.StringVar(&r.VEXPath, "vex", "", "path to an OpenVEX JSON document marking inapplicable vulnerabilities")
 	asJSON := f.Bool("json", false, "print the full answer as JSON")
 	if err := parse(f, args); err != nil {
 		return err
@@ -186,6 +188,14 @@ func printText(w io.Writer, r model.Result) {
 		fmt.Fprintln(w, r.Message)
 	} else {
 		fmt.Fprintf(w, "FROM %s\n\n%s\n%s\n", r.Pick.Pinned, r.Why, r.Summary)
+		if e := r.Pick.Vulns.EPSS; e != nil {
+			date := ""
+			if e.Date != "" {
+				date = " (" + e.Date + ")"
+			}
+			fmt.Fprintf(w, "Shadow EPSS%s: %d scored, max %.1f%% (fixable %.1f%%, unfixed %.1f%%), %d high-risk (>=10%%). Does not affect score.\n",
+				date, e.Scored, e.MaxScore*100, e.MaxFixable*100, e.MaxUnfixed*100, e.HighRisk)
+		}
 		fmt.Fprintf(w, "Checked for %s. The digest can cover other processor types, which were not checked.\n\n", strings.Join(r.Arch, " and "))
 		fmt.Fprintf(w, "%-34s %6s %9s %7s %8s %11s  %-15s  %s\n", "IMAGE", "SCORE", "SIZE MB", "VULNS", "FIXABLE", "REBUILT", "SUPPORTED UNTIL", "LINUX UNTIL")
 		all := append([]model.Scored{*r.Pick}, r.RunnersUp...)

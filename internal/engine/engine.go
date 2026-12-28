@@ -404,7 +404,7 @@ func Fits(i model.Image, s model.Snapshot, r model.Request, asOf time.Time) bool
 func Attacked(i model.Image, s model.Snapshot, r model.Request) bool {
 	for _, a := range r.Arch {
 		p, _ := platform(i, a)
-		if slices.ContainsFunc(p.Vulns, func(v model.Vuln) bool { return slices.Contains(s.KEV, v.ID) }) {
+		if slices.ContainsFunc(activeVulns(p), func(v model.Vuln) bool { return slices.Contains(s.KEV, v.ID) }) {
 			return true
 		}
 	}
@@ -485,7 +485,7 @@ func reject(i model.Image, s model.Snapshot, f model.Family, r model.Request, wa
 		if r.MaxSizeMB > 0 && p.SizeMB > r.MaxSizeMB {
 			return "size", fmt.Sprintf("is %.1f MB on %s", shownMB(p.SizeMB), a)
 		}
-		for _, v := range p.Vulns {
+		for _, v := range activeVulns(p) {
 			if v.Fixable && slices.Contains(s.KEV, v.ID) {
 				return "known-exploited", v.ID + " is being exploited and already has a fix"
 			}
@@ -525,7 +525,7 @@ func score(i model.Image, s model.Snapshot, archs []string, w weights, asOf time
 		}
 		out.SizeMB = max(out.SizeMB, p.SizeMB)
 		b := shared
-		b.Security = w.security / (1 + penalty(p.Vulns, s.KEV)/penaltyScale)
+		b.Security = w.security / (1 + penalty(activeVulns(p), s.KEV)/penaltyScale)
 		b.Packages = w.packages * clamp(1-math.Log10(max(float64(packageCount(p)), packageBaseCount)/packageBaseCount))
 		if t, err := time.Parse(dateLayout, p.Created); err == nil {
 			b.Rebuild = w.rebuild * clamp((90-days(t, asOf))/(90-14))
@@ -579,6 +579,21 @@ func packageCount(p model.Platform) int {
 	return len(p.Packages)
 }
 
+// activeVulns returns the platform's vulnerabilities excluding any marked
+// not_affected by OpenVEX.
+func activeVulns(p model.Platform) []model.Vuln {
+	if len(p.NotAffected) == 0 {
+		return p.Vulns
+	}
+	out := make([]model.Vuln, 0, len(p.Vulns))
+	for _, v := range p.Vulns {
+		if !slices.Contains(p.NotAffected, v.ID) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 // countVulns counts each vulnerability once. The same one can be worse, or lack
 // a fix, in only some packages or on only some processor types. How bad it is and
 // whether it has a fix are only ever read from the same place, so that a fix in
@@ -590,9 +605,15 @@ func countVulns(i model.Image, kev, archs []string) model.VulnSummary {
 	}
 	for _, a := range archs {
 		p, _ := platform(i, a)
-		all = append(all, p.Vulns...)
+		active := activeVulns(p)
+		all = append(all, active...)
 		if len(archs) > 1 {
-			out.ByArch[a], _ = count(p.Vulns)
+			out.ByArch[a], _ = count(active)
+		}
+		for _, v := range p.Vulns {
+			if slices.Contains(p.NotAffected, v.ID) {
+				out.NotAffected = append(out.NotAffected, v.ID)
+			}
 		}
 	}
 	out.VulnCount, out.PartlyFixable = count(all)
@@ -603,6 +624,8 @@ func countVulns(i model.Image, kev, archs []string) model.VulnSummary {
 	}
 	slices.Sort(out.KnownExploited)
 	out.KnownExploited = slices.Compact(out.KnownExploited)
+	slices.Sort(out.NotAffected)
+	out.NotAffected = slices.Compact(out.NotAffected)
 	return out
 }
 
@@ -982,6 +1005,9 @@ func warnings(ranked []model.Scored, shown int, mixed bool, r model.Request) []s
 	}
 	if attacked(pick) {
 		out = append(out, "The pick contains a known-exploited vulnerability with no fix yet: "+strings.Join(pick.Vulns.KnownExploited, ", ")+".")
+	}
+	if len(pick.Vulns.NotAffected) > 0 {
+		out = append(out, fmt.Sprintf("OpenVEX excluded %d vulnerabilities as not_affected on %s: %s.", len(pick.Vulns.NotAffected), pick.Image, strings.Join(pick.Vulns.NotAffected, ", ")))
 	}
 	for _, i := range ranked[1:shown] {
 		if attacked(i) {

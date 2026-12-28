@@ -1,0 +1,224 @@
+{
+  "captured_at": "2026-12-28",
+  "mirror": "mirror.gcr.io/library",
+  "images": [
+    {
+      "family": "python",
+      "repo": "python",
+      "tag": "3.15-slim",
+      "version": "3.15",
+      "index_digest": "sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a",
+      "platform_digest": "sha256:82b100fe5a2c095d1a0fa420414f8a0aff2703543f886fa20938c1b75aceeb20",
+      "arch": "amd64"
+    },
+    {
+      "family": "python",
+      "repo": "python",
+      "tag": "3.15-alpine",
+      "version": "3.15",
+      "index_digest": "sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b",
+      "platform_digest": "sha256:126f2210ebec7ff8255c04c07ffe01d28b3bbce1bad53db9eb07291d26515b42",
+      "arch": "amd64"
+    },
+    {
+      "family": "python",
+      "repo": "python",
+      "tag": "3.15",
+      "version": "3.15",
+      "index_digest": "sha256:df4a11766eb1fc814c2c6ee97f40f2b1344721187b8ba625cd4339577823c1c3",
+      "platform_digest": "sha256:0f36e2be713cc9740668084fb1313a5bf7020eb9d5af26006026c5234b4fe5b6",
+      "arch": "amd64"
+    },
+    {
+      "family": "node",
+      "repo": "node",
+      "tag": "26-slim",
+      "version": "26",
+      "index_digest": "sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e",
+      "platform_digest": "sha256:a266399daba0040fc86e4be2b4f076df939265fe7f924814e71542bba94f9c9c",
+      "arch": "amd64"
+    },
+    {
+      "family": "node",
+      "repo": "node",
+      "tag": "26-alpine",
+      "version": "26",
+      "index_digest": "sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33",
+      "platform_digest": "sha256:01355dab29982267565decbea1a3aa4a033dc5ab3452ad4df1fe412562b4bbbf",
+      "arch": "amd64"
+    },
+    {
+      "family": "php",
+      "repo": "php",
+      "tag": "8.6",
+      "version": "8.6",
+      "index_digest": "sha256:a0db6ef9e38b73a8f87ea30c1797bbb7425f4213488c98d43a25d989916b0a50",
+      "platform_digest": "sha256:a9a1f010ff8aa612c25a4ac68bd39d395273b4a6607ffc016c813974673e945d",
+      "arch": "amd64"
+    },
+    {
+      "family": "php",
+      "repo": "php",
+      "tag": "8.6-alpine",
+      "version": "8.6",
+      "index_digest": "sha256:f8de47c5fe9444c5f58d92e16955465c31a6fe7667e0324eaf6d72ac8e54905a",
+      "platform_digest": "sha256:416f0fe8b996b0057bd3a444e30c01b017db25ead6f976e737d19c1de394d2d6",
+      "arch": "amd64"
+    },
+    {
+      "family": "nginx",
+      "repo": "nginx",
+      "tag": "1.31",
+      "version": "1.31",
+      "index_digest": "sha256:d7651a0bea498cc758e97b83fd83bfd43971169f4a5ef8009ccda1cec48813e7",
+      "platform_digest": "sha256:144b24fd704def7924df78fac0fc838b95c576bdf332d36884b285eca2a010ad",
+      "arch": "amd64"
+    },
+    {
+      "family": "nginx",
+      "repo": "nginx",
+      "tag": "1.31-alpine-slim",
+      "version": "1.31",
+      "index_digest": "sha256:16e1ee2677b0d3bd86f318c5d92e53e77fd84ee60a51313f712b805367059865",
+      "platform_digest": "sha256:b8531367f5ed1f740e8e59be83d6b08007fabae57e7940f200254e031b375a27",
+      "arch": "amd64"
+    },
+    {
+      "family": "nginx",
+      "repo": "nginx",
+      "tag": "1.31-alpine",
+      "version": "1.31",
+      "index_digest": "sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8",
+      "platform_digest": "sha256:fce2b71d84902b403d4049ba71a7d04131a6f22e9d3229bca6bbd9e9bb367b3e",
+      "arch": "amd64"
+    },
+    {
+      "family": "httpd",
+      "repo": "httpd",
+      "tag": "2.4",
+      "version": "2.4",
+      "index_digest": "sha256:1d8c9f08f254f0c26dd44956602919754ee47cc82290f6ab57ea8b89ee9490fc",
+      "platform_digest": "sha256:a48efa0f7a6b5b4e3507bda03a34e8d569186085c1058be66f6d1d5febbcb04f",
+      "arch": "amd64"
+    },
+    {
+      "family": "httpd",
+      "repo": "httpd",
+      "tag": "2.4-alpine",
+      "version": "2.4",
+      "index_digest": "sha256:5f1037c652aeef1cba075073b478cccb3427c3926acf939f838f3eba33425b34",
+      "platform_digest": "sha256:53f4a610db4925afda1d4a41fd34e528961ca1584c86d03539c833984446b964",
+      "arch": "amd64"
+    },
+    {
+      "family": "haproxy",
+      "repo": "haproxy",
+      "tag": "3.4",
+      "version": "3.4",
+      "index_digest": "sha256:4eff623ebda98d7e7a456f2e6c416f29cb61db872cb726a2374aa34a03e0b8b6",
+      "platform_digest": "sha256:a2b66321a528f40afe2a3c8a5e9348da6e4d665f224f263d0642b04e7eb441b5",
+      "arch": "amd64"
+    },
+    {
+      "family": "haproxy",
+      "repo": "haproxy",
+      "tag": "3.4-alpine",
+      "version": "3.4",
+      "index_digest": "sha256:eb760ad68bff4bef110822057c299adf13919dcf21bcd4883e16516e8c7f9388",
+      "platform_digest": "sha256:94fbbf729827d25c58a88939fdf2175a8ec9d856c28b6c62c4fd80d79d6cec53",
+      "arch": "amd64"
+    },
+    {
+      "family": "memcached",
+      "repo": "memcached",
+      "tag": "1.6",
+      "version": "1.6",
+      "index_digest": "sha256:7556bda7586467eb8af585e31bb15d105885ca3aab93e4f60c05178e3ca733ea",
+      "platform_digest": "sha256:ffae7f8a1a946f8448a88f8a3ab0a77b847add81f9a3ecfffeaa553fff4a5078",
+      "arch": "amd64"
+    },
+    {
+      "family": "memcached",
+      "repo": "memcached",
+      "tag": "1.6-alpine",
+      "version": "1.6",
+      "index_digest": "sha256:6cddaa7796e9322de7ca2778b48ed7878c51b6514acaa68773f3282a75c76f32",
+      "platform_digest": "sha256:b1b75797dad91ff5b3b95b65e84886451a3433ddb28897ea7538dcb23d3919d0",
+      "arch": "amd64"
+    },
+    {
+      "family": "redis",
+      "repo": "redis",
+      "tag": "8.12",
+      "version": "8.12",
+      "index_digest": "sha256:1a83f8503a70bf0197c8a1dbf96a12ade5954714e9170955cc6e9159431b7a71",
+      "platform_digest": "sha256:2b35f3c18edf60c6c7ba74d3f1515c2bd975b1b7b67222d6f248f63bb123da7a",
+      "arch": "amd64"
+    },
+    {
+      "family": "redis",
+      "repo": "redis",
+      "tag": "8.12-alpine",
+      "version": "8.12",
+      "index_digest": "sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2",
+      "platform_digest": "sha256:784c64a831a6005c2f37c2a3442beb9713360aa91f4c8c89e85af2a0e8428c1d",
+      "arch": "amd64"
+    },
+    {
+      "family": "postgres",
+      "repo": "postgres",
+      "tag": "19",
+      "version": "19",
+      "index_digest": "sha256:a3b48114862b375a73475637947e96ac529f8833eb805f85e9b3c7257e5f03e8",
+      "platform_digest": "sha256:d455254c50c665d80688ad9e17f061fcb1ce9c317a213ef8a3816022f10efd81",
+      "arch": "amd64"
+    },
+    {
+      "family": "postgres",
+      "repo": "postgres",
+      "tag": "19-alpine",
+      "version": "19",
+      "index_digest": "sha256:6b82e2d3451fb17269ec8993e3aaad8e02f8d729c8c207a0a3cb83a3e938b6b8",
+      "platform_digest": "sha256:89b4108c50afe016d8515d3476fe68f73c8b2a316d445b08498e14e74451448e",
+      "arch": "amd64"
+    },
+    {
+      "family": "golang",
+      "repo": "golang",
+      "tag": "1.27",
+      "version": "1.27",
+      "index_digest": "sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a",
+      "platform_digest": "sha256:187ee4553ae5186379f8d809ee20c9d2936de4d3054a5deedc189ec6128be5f2",
+      "arch": "amd64"
+    },
+    {
+      "family": "golang",
+      "repo": "golang",
+      "tag": "1.27-alpine",
+      "version": "1.27",
+      "index_digest": "sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa",
+      "platform_digest": "sha256:bb0124fdd77229d64a02467c0767f5b4f5909e3a16698c50044e5c9c972eddc5",
+      "arch": "amd64"
+    },
+    {
+      "family": "eclipse-temurin",
+      "repo": "eclipse-temurin",
+      "tag": "25-jre-noble",
+      "version": "25",
+      "variant": "jre",
+      "index_digest": "sha256:e1f573688f5faf6da5726c0edc3a52bfd8b160f512532ba3aa5a37a79d5c9ffb",
+      "platform_digest": "sha256:24dd15ea22d69a0e802f9ed1dea120a2778de842c327586c9395e47d57a8f788",
+      "arch": "amd64"
+    },
+    {
+      "family": "eclipse-temurin",
+      "repo": "eclipse-temurin",
+      "tag": "25-jre-alpine",
+      "version": "25",
+      "variant": "jre",
+      "index_digest": "sha256:69c2a26e9894016e274c880fa542956d005b3755f84db765145185e87405bd89",
+      "platform_digest": "sha256:7029e62575e8abb072b5d68092bddf5544cbdb22691ad2a7c0a9390e3d58bcf9",
+      "arch": "amd64"
+    }
+  ]
+}
