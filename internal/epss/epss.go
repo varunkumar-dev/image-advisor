@@ -51,8 +51,15 @@ func New(h *http.Client, c *cache.Cache) *Client {
 	return &Client{HTTP: h, Base: "https://api.first.org", Cache: c}
 }
 
+type cachedEntry struct {
+	Unscored bool   `json:"unscored,omitempty"`
+	Score    *Score `json:"score,omitempty"`
+}
+
 // Scores returns EPSS scores keyed by CVE ID. Non-CVE IDs are ignored.
-// CVEs that FIRST has not scored yet are simply absent from the returned map.
+// Scores are cached per CVE so subsets or overlapping image families reuse
+// saved data both online and offline, while uncached CVEs are fetched in
+// batches of up to 100.
 func (c *Client) Scores(ctx context.Context, ids []string) (map[string]Score, cache.Info, error) {
 	var valid []string
 	for _, id := range ids {
@@ -67,27 +74,75 @@ func (c *Client) Scores(ctx context.Context, ids []string) (map[string]Score, ca
 	if len(valid) == 0 {
 		return out, cache.Info{}, nil
 	}
+	type saved struct {
+		entry cachedEntry
+		info  cache.Info
+	}
+	offline := cache.IsOffline(ctx)
+	stale := map[string]saved{}
+	var missing []string
 	var info cache.Info
-	for start := 0; start < len(valid); start += batchSize {
-		chunk := valid[start:min(start+batchSize, len(valid))]
-		key := "epss/1/" + strings.Join(chunk, ",")
-		b, used, err := c.Cache.Get(ctx, key, ttl, func(ctx context.Context) ([]byte, error) {
-			scores, err := c.fetch(ctx, chunk)
-			if err != nil {
-				return nil, err
+	for _, id := range valid {
+		b, used, fresh, found := c.Cache.Peek("epss/2/"+id, ttl)
+		if found {
+			var e cachedEntry
+			if err := json.Unmarshal(b, &e); err == nil {
+				if fresh || offline {
+					info = info.Oldest(used)
+					if !e.Unscored && e.Score != nil {
+						out[e.Score.CVE] = *e.Score
+					}
+					continue
+				}
+				stale[id] = saved{entry: e, info: used}
 			}
-			return json.Marshal(scores)
-		})
+		}
+		if offline {
+			return nil, info, cache.ErrOffline
+		}
+		missing = append(missing, id)
+	}
+	for start := 0; start < len(missing); start += batchSize {
+		chunk := missing[start:min(start+batchSize, len(missing))]
+		fetched, err := c.fetch(ctx, chunk)
 		if err != nil {
-			return nil, info, err
+			allStale := true
+			for _, id := range chunk {
+				if _, ok := stale[id]; !ok {
+					allStale = false
+					break
+				}
+			}
+			if !allStale {
+				return nil, info, err
+			}
+			for _, id := range chunk {
+				s := stale[id]
+				info = info.Oldest(s.info)
+				if !s.entry.Unscored && s.entry.Score != nil {
+					out[s.entry.Score.CVE] = *s.entry.Score
+				}
+			}
+			continue
 		}
-		info = info.Oldest(used)
-		var batch []Score
-		if err := json.Unmarshal(b, &batch); err != nil {
-			return nil, info, fmt.Errorf("epss: read saved scores: %w", err)
+		now := time.Now()
+		info = info.Oldest(cache.Info{At: now})
+		byCVE := map[string]Score{}
+		for _, s := range fetched {
+			byCVE[s.CVE] = s
 		}
-		for _, s := range batch {
-			out[s.CVE] = s
+		for _, id := range chunk {
+			var e cachedEntry
+			if s, ok := byCVE[id]; ok {
+				sc := s
+				e.Score = &sc
+				out[sc.CVE] = sc
+			} else {
+				e.Unscored = true
+			}
+			if b, merr := json.Marshal(e); merr == nil {
+				_ = c.Cache.Put("epss/2/"+id, now, b)
+			}
 		}
 	}
 	return out, info, nil

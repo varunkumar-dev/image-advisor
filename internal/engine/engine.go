@@ -622,6 +622,7 @@ func countVulns(i model.Image, kev, archs []string) model.VulnSummary {
 	}
 	activeIDs := map[string]bool{}
 	var excludedAll []string
+	var excludedKEV []string
 	var excludedByArch map[string][]string
 	for _, a := range archs {
 		p, _ := platform(i, a)
@@ -638,6 +639,9 @@ func countVulns(i model.Image, kev, archs []string) model.VulnSummary {
 			if slices.Contains(p.NotAffected, v.ID) {
 				archExcluded = append(archExcluded, v.ID)
 				excludedAll = append(excludedAll, v.ID)
+				if slices.Contains(kev, v.ID) {
+					excludedKEV = append(excludedKEV, v.ID)
+				}
 			}
 		}
 		if len(archExcluded) > 0 && len(archs) > 1 {
@@ -666,6 +670,13 @@ func countVulns(i model.Image, kev, archs []string) model.VulnSummary {
 	}
 	slices.Sort(out.NotAffected)
 	out.NotAffected = slices.Compact(out.NotAffected)
+	for _, id := range excludedKEV {
+		if !activeIDs[id] {
+			out.KnownExploitedNotAffected = append(out.KnownExploitedNotAffected, id)
+		}
+	}
+	slices.Sort(out.KnownExploitedNotAffected)
+	out.KnownExploitedNotAffected = slices.Compact(out.KnownExploitedNotAffected)
 	out.NotAffectedByArch = excludedByArch
 	return out
 }
@@ -759,7 +770,11 @@ func summary(pick model.Scored, archs []string, kevRead bool) string {
 			if len(v.NotAffected) == 1 {
 				noun = "vulnerability"
 			}
-			return fmt.Sprintf("No active vulnerabilities remain for %s (%d %s excluded as not_affected by OpenVEX).", checked, len(v.NotAffected), noun)
+			out := fmt.Sprintf("No active vulnerabilities remain for %s (%d %s excluded as not_affected by OpenVEX).", checked, len(v.NotAffected), noun)
+			if len(v.KnownExploitedNotAffected) > 0 {
+				out += " Known to be used in attacks (excluded as not_affected by OpenVEX): " + strings.Join(v.KnownExploitedNotAffected, ", ") + "."
+			}
+			return out
 		}
 		return "No known vulnerabilities were found in the software listed for " + checked + "."
 	}
@@ -783,7 +798,13 @@ func summary(pick model.Scored, archs []string, kevRead bool) string {
 	case !kevRead:
 		return out + " Whether any are being used in attacks could not be checked."
 	case len(v.KnownExploited) > 0:
-		return out + " Known to be used in attacks: " + strings.Join(v.KnownExploited, ", ") + "."
+		out += " Known to be used in attacks: " + strings.Join(v.KnownExploited, ", ") + "."
+		if len(v.KnownExploitedNotAffected) > 0 {
+			out += " Also on the known-exploited list (excluded as not_affected by OpenVEX): " + strings.Join(v.KnownExploitedNotAffected, ", ") + "."
+		}
+		return out
+	case len(v.KnownExploitedNotAffected) > 0:
+		return out + " Known to be used in attacks (excluded as not_affected by OpenVEX): " + strings.Join(v.KnownExploitedNotAffected, ", ") + "."
 	}
 	return out + " None are known to be used in attacks."
 }
@@ -793,6 +814,7 @@ func tiebreaker(ranked []model.Scored, priority string) string {
 	ranked = rivals(ranked)
 	pick := ranked[0]
 	var higher, exact []string
+	exactSameLibc := false
 	alphabet := false
 	for _, i := range ranked[1:] {
 		switch {
@@ -800,8 +822,11 @@ func tiebreaker(ranked []model.Scored, priority string) string {
 			higher = append(higher, i.Image)
 		case i.Score == pick.Score:
 			exact = append(exact, i.Image)
-			if i.SizeMB == pick.SizeMB && (i.Libc == "glibc") == (pick.Libc == "glibc") {
-				alphabet = true
+			if (i.Libc == "glibc") == (pick.Libc == "glibc") {
+				exactSameLibc = true
+				if i.SizeMB == pick.SizeMB {
+					alphabet = true
+				}
 			}
 		}
 	}
@@ -813,10 +838,10 @@ func tiebreaker(ranked []model.Scored, priority string) string {
 		last = ", then the first name in the alphabet"
 	}
 	if len(higher) > 0 {
-		if len(exact) == 0 {
-			return fmt.Sprintf("Scores within %.0f points of the best count as a tie for glibc. That put %s ahead of %s.", tieMargin, pick.Image, strings.Join(higher, ", "))
+		if !exactSameLibc {
+			return fmt.Sprintf("Scores within %.0f points of the best count as a tie for glibc. That put %s ahead of %s.", tieMargin, pick.Image, strings.Join(append(exact, higher...), ", "))
 		}
-		return fmt.Sprintf("Scores within %.0f points of the best count as a tie for glibc, with exact ties decided by the smaller download%s. That put %s ahead of %s.", tieMargin, last, pick.Image, strings.Join(append(exact, higher...), ", "))
+		return fmt.Sprintf("Scores within %.0f points of the best count as a tie for glibc, with exact ties decided by glibc, then the smaller download%s. That put %s ahead of %s.", tieMargin, last, pick.Image, strings.Join(append(exact, higher...), ", "))
 	}
 	order := "glibc, then the smaller download"
 	if priority == "size" {
@@ -1088,6 +1113,7 @@ func warnings(ranked []model.Scored, shown int, mixed bool, r model.Request) []s
 }
 
 func vexWarning(i model.Scored, archs []string) string {
+	var msg string
 	if len(i.Vulns.NotAffectedByArch) > 0 {
 		var parts []string
 		for _, a := range archs {
@@ -1096,17 +1122,23 @@ func vexWarning(i model.Scored, archs []string) string {
 			}
 		}
 		if len(parts) > 0 {
-			return fmt.Sprintf("OpenVEX excluded vulnerabilities as not_affected on %s (%s).", i.Image, strings.Join(parts, "; "))
+			msg = fmt.Sprintf("OpenVEX excluded vulnerabilities as not_affected on %s (%s).", i.Image, strings.Join(parts, "; "))
 		}
-	}
-	if len(i.Vulns.NotAffected) > 0 {
+	} else if len(i.Vulns.NotAffected) > 0 {
 		noun := "vulnerabilities"
 		if len(i.Vulns.NotAffected) == 1 {
 			noun = "vulnerability"
 		}
-		return fmt.Sprintf("OpenVEX excluded %d %s as not_affected on %s (%s): %s.", len(i.Vulns.NotAffected), noun, i.Image, strings.Join(archs, ", "), strings.Join(i.Vulns.NotAffected, ", "))
+		msg = fmt.Sprintf("OpenVEX excluded %d %s as not_affected on %s (%s): %s.", len(i.Vulns.NotAffected), noun, i.Image, strings.Join(archs, ", "), strings.Join(i.Vulns.NotAffected, ", "))
 	}
-	return ""
+	if msg != "" && len(i.Vulns.KnownExploitedNotAffected) > 0 {
+		noun := "vulnerabilities"
+		if len(i.Vulns.KnownExploitedNotAffected) == 1 {
+			noun = "vulnerability"
+		}
+		msg += fmt.Sprintf(" Includes known-exploited %s: %s.", noun, strings.Join(i.Vulns.KnownExploitedNotAffected, ", "))
+	}
+	return msg
 }
 
 // nextSteps needs every ranked image, because the best fallback can be one that

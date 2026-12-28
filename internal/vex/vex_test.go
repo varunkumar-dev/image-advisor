@@ -142,7 +142,14 @@ func TestParseRejectsNonOpenVEX(t *testing.T) {
 }
 
 func TestWithdrawnVEXStatements(t *testing.T) {
-	target := Target{Repo: "python", Tag: "3.15-slim", Arch: "amd64", IndexDigest: "sha256:index1", PlatformDigest: "sha256:plat1"}
+	target := Target{
+		Repo:           "python",
+		Tag:            "3.15-slim",
+		Tags:           []string{"3.15.1-slim-trixie", "3.15-slim-trixie", "3.15.1-slim", "3.15-slim"},
+		Arch:           "amd64",
+		IndexDigest:    "sha256:index1",
+		PlatformDigest: "sha256:plat1",
+	}
 	doc, err := Parse([]byte(`{
 		"@context": "https://openvex.dev/ns/v0.2.0",
 		"@id": "https://example.org/vex/retract",
@@ -262,6 +269,38 @@ func TestWithdrawnVEXStatements(t *testing.T) {
 				"timestamp": "2026-12-27T02:00:00Z",
 				"products": [{"@id": "python:3.15-slim"}],
 				"status": "affected"
+			},
+			{
+				"vulnerability": {"name": "CVE-2026-109", "aliases": ["GHSA-1111-2222-3333"]},
+				"timestamp": "2026-12-27T00:30:00Z",
+				"products": [{"@id": "pkg:oci/nginx@sha256:other"}],
+				"status": "under_investigation"
+			},
+			{
+				"vulnerability": {"name": "CVE-2026-109"},
+				"timestamp": "2026-12-27T01:00:00Z",
+				"products": [{"@id": "pkg:oci/python@sha256:index1"}],
+				"status": "not_affected",
+				"justification": "component_not_present"
+			},
+			{
+				"vulnerability": {"name": "GHSA-1111-2222-3333"},
+				"timestamp": "2026-12-27T02:00:00Z",
+				"products": [{"@id": "python:3.15-slim-trixie"}],
+				"status": "affected"
+			},
+			{
+				"vulnerability": {"name": "CVE-2026-110"},
+				"timestamp": "2026-12-27T01:00:00Z",
+				"products": [{"@id": "pkg:oci/python@sha256:index1"}],
+				"status": "not_affected",
+				"justification": "component_not_present"
+			},
+			{
+				"vulnerability": {"name": "CVE-2026-110"},
+				"timestamp": "2026-12-27T02:00:00Z",
+				"products": [{"@id": "pkg:docker/python@3.15.1-slim-trixie"}],
+				"status": "fixed"
 			}
 		]
 	}`))
@@ -388,5 +427,12 @@ func TestCommonOpenVEXProductFormatsAndMatchesAny(t *testing.T) {
 	}
 	if MatchesAny([]Document{tagOnly}, target) {
 		t.Fatal("MatchesAny returned true for tag-only / missing-justification statements")
+	}
+	// MatchSummary distinguishes matching a build from matching a present finding.
+	if b, f := MatchSummary([]Document{doc}, target, []string{"CVE-2026-9999"}); !b || f {
+		t.Fatalf("MatchSummary(unmatched finding) = (%v, %v), want (true, false)", b, f)
+	}
+	if b, f := MatchSummary([]Document{doc}, target, []string{"CVE-2026-201"}); !b || !f {
+		t.Fatalf("MatchSummary(matched finding) = (%v, %v), want (true, true)", b, f)
 	}
 }

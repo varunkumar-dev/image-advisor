@@ -86,3 +86,43 @@ func TestScoresEmptyOrNonCVE(t *testing.T) {
 		t.Fatalf("got %v, %v", got, err)
 	}
 }
+
+func TestScoresOfflineSubsetAndIncrementalFetch(t *testing.T) {
+	var calls atomic.Int32
+	var lastBatch atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		cves := strings.Split(r.URL.Query().Get("cve"), ",")
+		lastBatch.Store(int32(len(cves)))
+		var rows []string
+		for _, id := range cves {
+			rows = append(rows, fmt.Sprintf(`{"cve":%q,"epss":"0.05","percentile":"0.70","date":"2026-12-27"}`, id))
+		}
+		fmt.Fprintf(w, `{"status":"OK","status-code":200,"data":[%s]}`, strings.Join(rows, ","))
+	}))
+	defer srv.Close()
+
+	c := &Client{HTTP: srv.Client(), Base: srv.URL, Cache: cache.New(t.TempDir())}
+	all := make([]string, 250)
+	for i := range all {
+		all[i] = fmt.Sprintf("CVE-2026-%04d", 1000+i)
+	}
+	got, _, err := c.Scores(context.Background(), all)
+	if err != nil || len(got) != 250 || calls.Load() != 3 {
+		t.Fatalf("initial fetch: len=%d calls=%d err=%v", len(got), calls.Load(), err)
+	}
+
+	// Offline lookup for a strict subset (249 of 250) must reuse cached scores with zero HTTP calls.
+	subset := all[1:]
+	off, _, err := c.Scores(cache.Offline(context.Background()), subset)
+	if err != nil || len(off) != 249 || calls.Load() != 3 {
+		t.Fatalf("offline subset: len=%d calls=%d err=%v", len(off), calls.Load(), err)
+	}
+
+	// Online lookup adding 1 new CVE must only fetch the 1 missing CVE.
+	plusOne := append(append([]string(nil), subset...), "CVE-2026-9998")
+	inc, _, err := c.Scores(context.Background(), plusOne)
+	if err != nil || len(inc) != 250 || calls.Load() != 4 || lastBatch.Load() != 1 {
+		t.Fatalf("incremental fetch: len=%d calls=%d lastBatch=%d err=%v", len(inc), calls.Load(), lastBatch.Load(), err)
+	}
+}

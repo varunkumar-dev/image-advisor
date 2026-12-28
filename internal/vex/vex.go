@@ -91,7 +91,8 @@ type Product struct {
 // Target describes one pinned image build being evaluated against VEX statements.
 type Target struct {
 	Repo           string
-	Tag            string // used for fail-safe cancellations; suppression requires a pinned digest
+	Tag            string   // primary tag; used for fail-safe cancellations (suppression requires a pinned digest)
+	Tags           []string // all known alias tags of this build (e.g. 3.13-slim-trixie) for fail-safe cancellations
 	Arch           string
 	IndexDigest    string
 	PlatformDigest string
@@ -118,9 +119,18 @@ func LoadFile(path string) (Document, error) {
 	return Parse(b)
 }
 
-// MatchesAny reports whether at least one valid statement in docs strictly
-// matches target (a digest-pinned canonical whole-product match).
-func MatchesAny(docs []Document, target Target) bool {
+// MatchSummary reports whether docs contain at least one valid strict statement
+// matching target (matchedBuild) and whether any such statement's vulnerability
+// IDs (including transitive aliases linked in docs) match at least one ID in
+// findingIDs (matchedFinding).
+func MatchSummary(docs []Document, target Target, findingIDs []string) (matchedBuild, matchedFinding bool) {
+	find := buildAliasResolver(docs)
+	findingRoots := map[string]bool{}
+	for _, id := range findingIDs {
+		if norm := normalizeVulnID(id); norm != "" {
+			findingRoots[find(norm)] = true
+		}
+	}
 	for _, doc := range docs {
 		if strings.TrimSpace(doc.Context) != PredicateType {
 			continue
@@ -141,12 +151,28 @@ func MatchesAny(docs []Document, target Target) bool {
 					continue
 				}
 			}
-			if matchesAnyStrict(st.Products, target) {
-				return true
+			if !matchesAnyStrict(st.Products, target) {
+				continue
+			}
+			matchedBuild = true
+			if len(findingRoots) > 0 {
+				for _, id := range vulnIDs(st.Vulnerability) {
+					if findingRoots[find(id)] {
+						matchedFinding = true
+						return true, true
+					}
+				}
 			}
 		}
 	}
-	return false
+	return matchedBuild, matchedFinding
+}
+
+// MatchesAny reports whether at least one valid statement in docs strictly
+// matches target (a digest-pinned canonical whole-product match).
+func MatchesAny(docs []Document, target Target) bool {
+	matchedBuild, _ := MatchSummary(docs, target, nil)
+	return matchedBuild
 }
 
 // NotAffected returns the sorted vulnerability IDs whose latest valid OpenVEX
@@ -156,10 +182,13 @@ func MatchesAny(docs []Document, target Target) bool {
 //   - Suppressing a finding ("not_affected") requires a strict digest-pinned
 //     canonical whole-product match (no subcomponents), a valid timestamp, and
 //     a valid OpenVEX justification or impact statement.
-//   - Cancelling a suppression ("affected" or "under_investigation") uses
-//     permissive matching so a later retraction referencing a tag, subcomponent,
-//     or previously bound product @id URI always revokes the earlier exclusion.
+//   - Cancelling a suppression uses permissive matching for any valid
+//     non-not_affected status ("affected", "under_investigation", or "fixed"
+//     to err on the safe side), so a later retraction referencing any build
+//     alias tag, subcomponent, bound product @id URI, or transitively linked
+//     vulnerability alias always revokes the earlier exclusion.
 func NotAffected(docs []Document, target Target) []string {
+	find := buildAliasResolver(docs)
 	// Record every product @id URI that strictly matched target so a later
 	// retraction naming only that @id URI can cancel the prior suppression.
 	boundIDs := map[string]bool{}
@@ -221,7 +250,8 @@ func NotAffected(docs []Document, target Target) []string {
 
 	// Second pass: any non-not_affected statement that could cover target at an
 	// equal, later, or missing timestamp cancels any overlapping suppression
-	// (including aliases linked by either statement) so retractions fail safe.
+	// (including aliases transitively linked across statements) so retractions
+	// fail safe.
 	type retraction struct {
 		ids   []string
 		ts    time.Time
@@ -255,7 +285,7 @@ func NotAffected(docs []Document, target Target) []string {
 	for _, sup := range suppressions {
 		cancelled := false
 		for _, ret := range retractions {
-			if (!ret.hasTS || !ret.ts.Before(sup.ts)) && sharesID(sup.ids, ret.ids) {
+			if (!ret.hasTS || !ret.ts.Before(sup.ts)) && sharesAlias(sup.ids, ret.ids, find) {
 				cancelled = true
 				break
 			}
@@ -275,10 +305,47 @@ func NotAffected(docs []Document, target Target) []string {
 	return out
 }
 
-func sharesID(a, b []string) bool {
+// buildAliasResolver builds transitive vulnerability ID equivalence classes
+// across every statement in docs so an alias linked in one statement connects
+// statements that only name one of the IDs.
+func buildAliasResolver(docs []Document) func(string) string {
+	parent := map[string]string{}
+	var find func(string) string
+	find = func(x string) string {
+		p, ok := parent[x]
+		if !ok || p == x {
+			return x
+		}
+		parent[x] = find(p)
+		return parent[x]
+	}
+	union := func(a, b string) {
+		ra, rb := find(a), find(b)
+		if ra != rb {
+			parent[rb] = ra
+		}
+	}
+	for _, doc := range docs {
+		if strings.TrimSpace(doc.Context) != PredicateType {
+			continue
+		}
+		for _, st := range doc.Statements {
+			ids := vulnIDs(st.Vulnerability)
+			for i := 1; i < len(ids); i++ {
+				union(ids[0], ids[i])
+			}
+		}
+	}
+	return find
+}
+
+func sharesAlias(a, b []string, find func(string) string) bool {
 	for _, x := range a {
-		if slices.Contains(b, x) {
-			return true
+		rx := find(x)
+		for _, y := range b {
+			if rx == find(y) {
+				return true
+			}
 		}
 	}
 	return false
@@ -450,9 +517,16 @@ func matchesIDLoose(raw string, target Target) bool {
 		return canonicalOfficialRepo(namePart, target.Repo)
 	}
 	if namePart, tag, ok := splitTag(base); ok {
-		return canonicalOfficialRepo(namePart, target.Repo) && (target.Tag == "" || tag == target.Tag)
+		return canonicalOfficialRepo(namePart, target.Repo) && tagMatchesLoose(tag, target)
 	}
 	return canonicalOfficialRepo(base, target.Repo)
+}
+
+func tagMatchesLoose(tag string, target Target) bool {
+	if target.Tag == "" && len(target.Tags) == 0 {
+		return true
+	}
+	return tag == target.Tag || slices.Contains(target.Tags, tag)
 }
 
 func matchesPURLStrict(base, rawQuery string, hasQuery bool, target Target) bool {
@@ -494,12 +568,12 @@ func matchesPURLLoose(base, rawQuery string, hasQuery bool, target Target) bool 
 			if !digestMatches(ver, target) {
 				return false
 			}
-		} else if target.Tag != "" && ver != target.Tag {
+		} else if !tagMatchesLoose(ver, target) {
 			return false
 		}
 	} else if hasQuery && rawQuery != "" {
 		if q, err := url.ParseQuery(rawQuery); err == nil {
-			if tag := strings.TrimSpace(q.Get("tag")); tag != "" && target.Tag != "" && tag != target.Tag {
+			if tag := strings.TrimSpace(q.Get("tag")); tag != "" && !tagMatchesLoose(tag, target) {
 				return false
 			}
 		}

@@ -697,6 +697,28 @@ func TestLocalVEXFile(t *testing.T) {
 	if !strings.Contains(strings.Join(unmatchedRes.Warnings, "\n"), "No statement in the OpenVEX file matched") {
 		t.Fatalf("missing unmatched VEX warning: %v", unmatchedRes.Warnings)
 	}
+	// A --vex file matching the image digest but naming no present vulnerability ID warns too.
+	noFindingPath := filepath.Join(t.TempDir(), "no-finding.vex.json")
+	noFindingDoc := fmt.Sprintf(`{
+		"@context": "https://openvex.dev/ns/v0.2.0",
+		"timestamp": "2026-12-24T00:00:00Z",
+		"statements": [{
+			"vulnerability": {"name": "CVE-2026-9999"},
+			"products": [{"@id": "pkg:oci/python@%s"}],
+			"status": "not_affected",
+			"justification": "vulnerable_code_not_present"
+		}]
+	}`, digest)
+	if err := os.WriteFile(noFindingPath, []byte(noFindingDoc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	noFindingRes, err := advise(c).Recommend(ctx, model.Request{Family: "python", Libc: "glibc", VEXPath: noFindingPath})
+	if err != nil || noFindingRes.Pick == nil {
+		t.Fatalf("%v %+v", err, noFindingRes)
+	}
+	if slices.Contains(noFindingRes.Freshness.Sources, "OpenVEX") || !strings.Contains(strings.Join(noFindingRes.Warnings, "\n"), "none of their vulnerability IDs matched any finding") {
+		t.Fatalf("expected unmatched-finding warning and no OpenVEX source: sources=%v warnings=%v", noFindingRes.Freshness.Sources, noFindingRes.Warnings)
+	}
 	// Common digest-pinned formats (pkg:docker, repository_url without image name,
 	// web-URI @id with identifiers.purl) are all accepted.
 	for name, productJSON := range map[string]string{
@@ -723,10 +745,11 @@ func TestLocalVEXFile(t *testing.T) {
 			t.Errorf("%s: did not apply VEX: err=%v pick=%+v sources=%v warnings=%v", name, err, got.Pick, got.Freshness.Sources, got.Warnings)
 		}
 	}
-	// A withdrawn not_affected statement (even retracted via tag, subcomponent, or
-	// bound web URI) must restore the KEV rejection.
+	// A withdrawn not_affected statement (even retracted via tag, alias tag,
+	// subcomponent, or bound web URI) must restore the KEV rejection.
 	for name, retractProduct := range map[string]string{
 		"tag":          `{"@id": "python:3.13-slim"}`,
+		"alias-tag":    `{"@id": "python:3.13-slim-trixie"}`,
 		"subcomponent": fmt.Sprintf(`{"@id": "pkg:oci/python@%s", "subcomponents": [{"@id": "pkg:deb/debian/openssl@3.5.4-1"}]}`, digest),
 		"web-uri":      `{"@id": "https://example.org/products/python-3.13-slim"}`,
 	} {

@@ -232,6 +232,28 @@ func TestTiePrefersGlibcThenSize(t *testing.T) {
 	if res.Pick.Image != "python:little" || res.Tiebreaker != "" {
 		t.Errorf("%s %q", res.Pick.Image, res.Tiebreaker)
 	}
+	// When glibc beats both a higher-scoring musl image and an exact-score smaller
+	// musl image, the tiebreaker must credit glibc, not "the smaller download".
+	muslHigh := small("musl-high", size(10, "musl"))    // 100.0
+	glibcPick := small("glibc-pick", size(19, "glibc")) // 98.6
+	muslExact := small("musl-exact", func(i *model.Image) {
+		i.Libc = "musl"
+		i.Platforms[0].SizeMB = 10
+		i.Platforms[0].Vulns = []model.Vuln{{ID: "CVE-1", Severity: "MEDIUM", Fixable: true}, {ID: "CVE-2", Severity: "LOW", Fixable: true}} // 98.6
+	})
+	res = run(t, snap(muslHigh, glibcPick, muslExact), model.Request{})
+	if res.Pick.Image != "python:glibc-pick" || len(res.RunnersUp) != 2 || res.RunnersUp[0].Image != "python:musl-high" || res.RunnersUp[1].Image != "python:musl-exact" || res.Pick.Score != res.RunnersUp[1].Score || res.Pick.SizeMB <= res.RunnersUp[1].SizeMB {
+		t.Fatalf("fixture: pick=%+v runners=%+v", res.Pick, res.RunnersUp)
+	}
+	if want := "Scores within 3 points of the best count as a tie for glibc. That put python:glibc-pick ahead of python:musl-exact, python:musl-high."; res.Tiebreaker != want {
+		t.Errorf("wrongly credited smaller download when glibc decided exact tie: got %q, want %q", res.Tiebreaker, want)
+	}
+	// When another glibc image shares the exact score, both glibc and smaller download apply.
+	glibcSameScore := small("glibc-bigger", size(19.01, "glibc")) // rounds to same score 98.6, slightly larger download
+	res = run(t, snap(muslHigh, glibcPick, glibcSameScore), model.Request{})
+	if res.Pick.Image != "python:glibc-pick" || !strings.Contains(res.Tiebreaker, "decided by glibc, then the smaller download") {
+		t.Errorf("exact glibc tie with higher musl: pick=%s tiebreaker=%q", res.Pick.Image, res.Tiebreaker)
+	}
 }
 
 func TestSummary(t *testing.T) {
@@ -979,19 +1001,24 @@ func TestVEXNotAffected(t *testing.T) {
 	if res.Pick == nil || res.Pick.Breakdown.Security != 60 {
 		t.Fatalf("VEX did not exempt not_affected CVE: %+v", res)
 	}
-	if res.Pick.Vulns.Total != 1 || res.Pick.Vulns.Fixable != 0 || !slices.Equal(res.Pick.Vulns.NotAffected, []string{"CVE-2026-1"}) {
+	if res.Pick.Vulns.Total != 1 || res.Pick.Vulns.Fixable != 0 || !slices.Equal(res.Pick.Vulns.NotAffected, []string{"CVE-2026-1"}) || !slices.Equal(res.Pick.Vulns.KnownExploitedNotAffected, []string{"CVE-2026-1"}) {
 		t.Fatalf("unexpected vulns: %+v", res.Pick.Vulns)
 	}
-	if !strings.Contains(strings.Join(res.Warnings, "\n"), "OpenVEX excluded 1 vulnerability as not_affected on python:x (amd64): CVE-2026-1.") {
-		t.Fatalf("missing VEX warning: %v", res.Warnings)
+	if strings.Contains(res.Summary, "None are known to be used in attacks") || !strings.Contains(res.Summary, "Known to be used in attacks (excluded as not_affected by OpenVEX): CVE-2026-1.") {
+		t.Fatalf("summary hid excluded KEV: %q", res.Summary)
 	}
-	// When VEX hides every vulnerability, Summary must not claim "No known vulnerabilities were found".
+	if !strings.Contains(strings.Join(res.Warnings, "\n"), "OpenVEX excluded 1 vulnerability as not_affected on python:x (amd64): CVE-2026-1. Includes known-exploited vulnerability: CVE-2026-1.") {
+		t.Fatalf("missing KEV detail in VEX warning: %v", res.Warnings)
+	}
+	// When VEX hides every vulnerability (including a KEV), Summary must disclose both.
 	only := small("only", func(i *model.Image) {
 		i.Platforms[0].Vulns = []model.Vuln{{ID: "CVE-2026-1", Severity: "HIGH", Fixable: true}}
 		i.Platforms[0].NotAffected = []string{"CVE-2026-1"}
 	})
-	res = run(t, snap(only), model.Request{})
-	if strings.Contains(res.Summary, "No known vulnerabilities were found") || !strings.Contains(res.Summary, "1 vulnerability excluded as not_affected by OpenVEX") {
+	onlySnap := snap(only)
+	onlySnap.KEV = []string{"CVE-2026-1"}
+	res = run(t, onlySnap, model.Request{})
+	if strings.Contains(res.Summary, "No known vulnerabilities were found") || !strings.Contains(res.Summary, "1 vulnerability excluded as not_affected by OpenVEX") || !strings.Contains(res.Summary, "Known to be used in attacks (excluded as not_affected by OpenVEX): CVE-2026-1.") {
 		t.Fatalf("unexpected summary: %q", res.Summary)
 	}
 }

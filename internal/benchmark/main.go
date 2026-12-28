@@ -940,13 +940,19 @@ func buildFamilyPicks(familyOrder []string, byFamily map[string][]rawItem, activ
 			continue
 		}
 		version, variant, arch := group[0].pinned.Version, group[0].pinned.Variant, group[0].pinned.Arch
-		homogeneous := true
+		var mixedVer, mixedVar, mixedArch bool
 		failedImages := 0
 		failedGrype := 0
 		var imgs []model.Image
 		for _, it := range group {
-			if it.pinned.Version != version || it.pinned.Variant != variant || it.pinned.Arch != arch {
-				homogeneous = false
+			if it.pinned.Version != version {
+				mixedVer = true
+			}
+			if it.pinned.Variant != variant {
+				mixedVar = true
+			}
+			if it.pinned.Arch != arch {
+				mixedArch = true
 			}
 			if it.report.Error != "" {
 				failedImages++
@@ -959,10 +965,22 @@ func buildFamilyPicks(familyOrder []string, byFamily map[string][]rawItem, activ
 			}
 			imgs = append(imgs, it.img)
 		}
-		if !homogeneous {
+		fp := FamilyPick{Family: fam}
+		if mixedVer || mixedVar || mixedArch {
+			var dims []string
+			if mixedVer {
+				dims = append(dims, "versions")
+			}
+			if mixedVar {
+				dims = append(dims, "variants")
+			}
+			if mixedArch {
+				dims = append(dims, "architectures")
+			}
+			fp.Incomplete = "mixed " + strings.Join(dims, ", ") + " in corpus"
+			out = append(out, fp)
 			continue
 		}
-		fp := FamilyPick{Family: fam}
 		if failedImages > 0 {
 			fp.Incomplete = fmt.Sprintf("%d of %d images failed lookup", failedImages, len(group))
 			out = append(out, fp)

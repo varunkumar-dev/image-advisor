@@ -126,6 +126,7 @@ func TestRenderMarkdownScannerErrorAndIncompleteFamily(t *testing.T) {
 	cycles := map[string][]model.Cycle{
 		"python": {{Name: "3.15", EOL: "2030-10-31"}},
 		"nginx":  {{Name: "1.31", EOL: "2028-04-30"}},
+		"golang": {{Name: "1.27", EOL: "2028-02-28"}, {Name: "1.26", EOL: "2027-02-28"}},
 	}
 	mkImg := func(fam, tag, ver, osName, libc string) model.Image {
 		return model.Image{
@@ -170,10 +171,24 @@ func TestRenderMarkdownScannerErrorAndIncompleteFamily(t *testing.T) {
 				},
 			},
 		},
+		"golang": {
+			{
+				pinned:  PinnedImage{Family: "golang", Repo: "golang", Tag: "1.27", Version: "1.27", Arch: "amd64"},
+				img:     mkImg("golang", "1.27", "1.27", "debian", "glibc"),
+				scanned: map[string][]Finding{"grype": {}},
+				report:  ImageReport{Family: "golang", Image: "golang:1.27", OS: "debian", OSVersion: "13", Scanners: map[string]ScannerComparison{"grype": {Scanner: "grype"}}},
+			},
+			{
+				pinned:  PinnedImage{Family: "golang", Repo: "golang", Tag: "1.26-alpine", Version: "1.26", Arch: "arm64"},
+				img:     mkImg("golang", "1.26-alpine", "1.26", "alpine", "musl"),
+				scanned: map[string][]Finding{"grype": {}},
+				report:  ImageReport{Family: "golang", Image: "golang:1.26-alpine", OS: "alpine", OSVersion: "3.25", Scanners: map[string]ScannerComparison{"grype": {Scanner: "grype"}}},
+			},
+		},
 	}
 
-	picks := buildFamilyPicks([]string{"python", "nginx"}, byFamily, []string{"grype"}, cycles, nil, nil, "2026-12-28T00:00:00Z", asOf)
-	if len(picks) != 2 {
+	picks := buildFamilyPicks([]string{"python", "nginx", "golang"}, byFamily, []string{"grype"}, cycles, nil, nil, "2026-12-28T00:00:00Z", asOf)
+	if len(picks) != 3 {
 		t.Fatalf("got %d picks: %+v", len(picks), picks)
 	}
 	if picks[0].Family != "python" || picks[0].Incomplete == "" || picks[0].CurrentPick != "" {
@@ -181,6 +196,9 @@ func TestRenderMarkdownScannerErrorAndIncompleteFamily(t *testing.T) {
 	}
 	if picks[1].Family != "nginx" || picks[1].Incomplete != "" || picks[1].CurrentPick == "" || picks[1].GrypeIncomplete == "" || picks[1].GrypeFixablePick != "" {
 		t.Fatalf("partial grype family should keep OSV pick and mark grype incomplete: %+v", picks[1])
+	}
+	if picks[2].Family != "golang" || picks[2].Incomplete != "mixed versions, architectures in corpus" || picks[2].CurrentPick != "" {
+		t.Fatalf("mixed family should be marked incomplete instead of dropped: %+v", picks[2])
 	}
 
 	md := renderMarkdown(Report{
@@ -204,5 +222,8 @@ func TestRenderMarkdownScannerErrorAndIncompleteFamily(t *testing.T) {
 	}
 	if !strings.Contains(md, "incomplete (1 of 2 images failed grype scan)") {
 		t.Fatalf("missing incomplete grype column:\n%s", md)
+	}
+	if !strings.Contains(md, "| `golang` | incomplete (mixed versions, architectures in corpus) |") {
+		t.Fatalf("missing mixed family row:\n%s", md)
 	}
 }
