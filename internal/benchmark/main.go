@@ -454,6 +454,9 @@ func parseGrype(data []byte) ([]Finding, error) {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("parse grype json: %w", err)
 	}
+	if doc.Matches == nil {
+		return nil, errors.New("parse grype json: missing matches array")
+	}
 	type stateKey struct {
 		id      string
 		fixable bool
@@ -529,6 +532,9 @@ func parseTrivy(data []byte) ([]Finding, error) {
 	}
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("parse trivy json: %w", err)
+	}
+	if doc.Results == nil {
+		return nil, errors.New("parse trivy json: missing Results array")
 	}
 	type stateKey struct {
 		id      string
@@ -866,7 +872,16 @@ func shadowEPSSPick(imgs []model.Image, cycles []model.Cycle, kev []string, scor
 			if pts == 0 {
 				pts = 1
 			}
-			e := scores[k.id].EPSS
+			sc, scored := scores[k.id]
+			if !scored {
+				// Retain baseline penalties for CVEs without EPSS scores so
+				// missing telemetry never makes an image look safer than baseline.
+				if k.fixable {
+					pen += pts
+				}
+				continue
+			}
+			e := sc.EPSS
 			if k.fixable {
 				pen += pts * (0.5 + 5*e)
 			} else {
@@ -918,7 +933,13 @@ func shadowEPSSPick(imgs []model.Image, cycles []model.Cycle, kev []string, scor
 		if cands[i].score != cands[j].score {
 			return cands[i].score > cands[j].score
 		}
-		return cands[i].size < cands[j].size
+		if (cands[i].libc == "glibc") != (cands[j].libc == "glibc") {
+			return cands[i].libc == "glibc"
+		}
+		if cands[i].size != cands[j].size {
+			return cands[i].size < cands[j].size
+		}
+		return cands[i].img < cands[j].img
 	})
 	if len(cands) == 0 {
 		return "", 0

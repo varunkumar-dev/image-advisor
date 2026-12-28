@@ -252,7 +252,7 @@ type Contents struct {
 // so it is looked up once. The number in the key goes up when sbom.Parse or what
 // is kept changes, so that data saved the old way is not used.
 func (c *Client) Contents(ctx context.Context, repo, digest, arch string) (Contents, error) {
-	p, _, err := saved(ctx, c.Cache, "contents/9/"+repo+"@"+digest+"/"+arch, cache.Forever, func(ctx context.Context) (Contents, error) {
+	p, _, err := saved(ctx, c.Cache, "contents/10/"+repo+"@"+digest+"/"+arch, cache.Forever, func(ctx context.Context) (Contents, error) {
 		var p Contents
 		var err error
 		for _, m := range c.Mirrors {
@@ -279,7 +279,8 @@ func (c *Client) contents(ctx context.Context, repo, digest, arch string) (Conte
 	if err != nil {
 		return p, err
 	}
-	var image, record v1.Hash
+	var image v1.Hash
+	var records []v1.Hash
 	for _, m := range list.Manifests {
 		if m.Platform != nil && m.Platform.OS == "linux" && m.Platform.Architecture == arch {
 			image = m.Digest
@@ -291,9 +292,14 @@ func (c *Client) contents(ctx context.Context, repo, digest, arch string) (Conte
 	}
 	for _, m := range list.Manifests {
 		if m.Annotations["vnd.docker.reference.digest"] == image.String() {
-			record = m.Digest
+			if !slices.Contains(records, m.Digest) {
+				records = append(records, m.Digest)
+			}
 		}
 	}
+	// Sort matching attestation manifests by digest so SPDX selection and VEX
+	// collection are deterministic regardless of registry manifest order.
+	slices.SortFunc(records, func(a, b v1.Hash) int { return strings.Compare(a.String(), b.String()) })
 
 	// The list is read alongside the image's own details, to save time.
 	var doc []byte
@@ -302,8 +308,16 @@ func (c *Client) contents(ctx context.Context, repo, digest, arch string) (Conte
 	docRead := make(chan struct{})
 	go func() {
 		defer close(docRead)
-		if record.Hex != "" {
-			doc, vexDocs, docErr = published(idx, record, image)
+		for _, rec := range records {
+			spdx, vdocs, err := published(idx, rec, image)
+			if err != nil {
+				docErr = err
+				return
+			}
+			if doc == nil && spdx != nil {
+				doc = spdx
+			}
+			vexDocs = append(vexDocs, vdocs...)
 		}
 	}()
 

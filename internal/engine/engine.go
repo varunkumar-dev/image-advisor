@@ -1066,10 +1066,12 @@ func warnings(ranked []model.Scored, shown int, mixed bool, r model.Request) []s
 	if mixed {
 		out = append(out, "The compared images use different Linux distributions, and not all of them list vulnerabilities that have no fix, so the totals are not directly comparable. The scores are: they leave those out, unless they are being used in attacks.")
 	}
+	var glibcFallback *model.Scored
 	if strings.Contains(pick.Libc, "musl") && r.Libc == "any" {
 		instead := "ask again with libc set to glibc"
 		if n := slices.IndexFunc(ranked, func(i model.Scored) bool { return i.Libc == "glibc" && !attacked(i) }); n > 0 {
 			instead = "use " + ranked[n].Pinned + ", which uses glibc"
+			glibcFallback = &ranked[n]
 		}
 		out = append(out, "The pick uses musl, not glibc. Some prebuilt packages do not support musl; if the build fails because of that, "+instead+".")
 	}
@@ -1079,7 +1081,11 @@ func warnings(ranked []model.Scored, shown int, mixed bool, r model.Request) []s
 	if pick.Supported == "" {
 		out = append(out, "No support end date is published for this image, so it scores 0 for support. Check the project's own support policy.")
 	} else if pick.OSSupported == "" && strings.TrimSpace(pick.OS) != "scratch" {
-		out = append(out, "No support end date is published for the Linux distribution in this image, so it scores 0 for support. Check the distribution's support policy.")
+		if pick.Breakdown.Support == 0 {
+			out = append(out, "No support end date is published for the Linux distribution in this image, so it scores 0 for support. Check the distribution's support policy.")
+		} else {
+			out = append(out, "No support end date is published for the Linux distribution on at least one processor type in this image, so that build scores 0 for support. Check the distribution's support policy.")
+		}
 	}
 	if attacked(pick) {
 		out = append(out, "The pick contains a known-exploited vulnerability with no fix yet: "+strings.Join(pick.Vulns.KnownExploited, ", ")+".")
@@ -1101,13 +1107,17 @@ func warnings(ranked []model.Scored, shown int, mixed bool, r model.Request) []s
 		}
 		discloseVEX(i)
 	}
-	// Also disclose any VEX exclusions on the recommended fallback even when
+	// Also disclose any VEX exclusions on every recommended fallback (both the
+	// ordinary next step and any glibc compatibility fallback) even when
 	// max_candidates hid it from the displayed list.
 	for _, i := range ranked[1:] {
 		if !attacked(i) {
 			discloseVEX(i)
 			break
 		}
+	}
+	if glibcFallback != nil {
+		discloseVEX(*glibcFallback)
 	}
 	return out
 }

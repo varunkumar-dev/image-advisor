@@ -85,6 +85,7 @@ type Subcomponent struct {
 type Product struct {
 	ID            string            `json:"@id"`
 	Identifiers   map[string]string `json:"identifiers,omitempty"`
+	Hashes        map[string]string `json:"hashes,omitempty"`
 	Subcomponents []Subcomponent    `json:"subcomponents,omitempty"`
 }
 
@@ -136,9 +137,8 @@ func MatchSummary(docs []Document, target Target, findingIDs []string) (matchedB
 		if strings.TrimSpace(doc.Context) != PredicateType {
 			continue
 		}
-		_, docHasTS := parseTime(doc.Timestamp)
 		for _, st := range doc.Statements {
-			if _, ok := parseTime(st.Timestamp); !ok && !docHasTS {
+			if _, hasTS, valid := statementTime(st.Timestamp, doc.Timestamp); !valid || !hasTS {
 				continue
 			}
 			status := strings.ToLower(strings.TrimSpace(st.Status))
@@ -216,7 +216,6 @@ func NotAffected(docs []Document, target Target) []string {
 		if strings.TrimSpace(doc.Context) != PredicateType {
 			continue
 		}
-		docTS, docHasTS := parseTime(doc.Timestamp)
 		for _, st := range doc.Statements {
 			status := strings.ToLower(strings.TrimSpace(st.Status))
 			if status != "not_affected" {
@@ -225,12 +224,9 @@ func NotAffected(docs []Document, target Target) []string {
 			if !matchesAnyStrict(st.Products, target) {
 				continue
 			}
-			ts, ok := parseTime(st.Timestamp)
-			if !ok {
-				if !docHasTS {
-					continue
-				}
-				ts = docTS
+			ts, hasTS, valid := statementTime(st.Timestamp, doc.Timestamp)
+			if !valid || !hasTS {
+				continue
 			}
 			just := strings.ToLower(strings.TrimSpace(st.Justification))
 			impact := strings.TrimSpace(st.ImpactStatement)
@@ -250,9 +246,9 @@ func NotAffected(docs []Document, target Target) []string {
 	}
 
 	// Second pass: any non-not_affected statement that could cover target at an
-	// equal, later, or missing timestamp cancels any overlapping suppression
-	// (including aliases transitively linked across statements) so retractions
-	// fail safe.
+	// equal, later, missing, or malformed timestamp cancels any overlapping
+	// suppression (including aliases transitively linked across statements) so
+	// retractions fail safe.
 	type retraction struct {
 		ids   []string
 		ts    time.Time
@@ -263,7 +259,6 @@ func NotAffected(docs []Document, target Target) []string {
 		if strings.TrimSpace(doc.Context) != PredicateType {
 			continue
 		}
-		docTS, docHasTS := parseTime(doc.Timestamp)
 		for _, st := range doc.Statements {
 			status := strings.ToLower(strings.TrimSpace(st.Status))
 			if status == "not_affected" || !validStatuses[status] {
@@ -272,9 +267,9 @@ func NotAffected(docs []Document, target Target) []string {
 			if !matchesAnyLoose(st.Products, target, boundIDs) {
 				continue
 			}
-			ts, hasTS := parseTime(st.Timestamp)
-			if !hasTS && docHasTS {
-				ts, hasTS = docTS, true
+			ts, hasTS, valid := statementTime(st.Timestamp, doc.Timestamp)
+			if !valid {
+				hasTS = false
 			}
 			if ids := vulnIDs(st.Vulnerability); len(ids) > 0 {
 				retractions = append(retractions, retraction{ids: ids, ts: ts, hasTS: hasTS})
@@ -401,6 +396,28 @@ func normalizeVulnID(s string) string {
 	return s
 }
 
+// statementTime resolves a statement's effective timestamp. Document timestamps
+// are inherited only when the statement's own timestamp is omitted; an explicit
+// malformed statement timestamp is reported as valid=false so it can never
+// authorize an exclusion.
+func statementTime(stTS, docTS string) (ts time.Time, hasTS, valid bool) {
+	if strings.TrimSpace(stTS) != "" {
+		t, ok := parseTime(stTS)
+		if !ok {
+			return time.Time{}, false, false
+		}
+		return t, true, true
+	}
+	if strings.TrimSpace(docTS) != "" {
+		t, ok := parseTime(docTS)
+		if !ok {
+			return time.Time{}, false, false
+		}
+		return t, true, true
+	}
+	return time.Time{}, false, true
+}
+
 func parseTime(s string) (time.Time, bool) {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -441,9 +458,13 @@ func isProductLabel(id string) bool {
 // matchesProductStrict checks that a product statement applies cleanly to the
 // whole target image build. Statements narrowed to subcomponents are excluded.
 // A URI/URN @id is allowed as a label when a digest-pinned image identifier is
-// present in identifiers; all image identifiers present must agree and match.
+// present in identifiers; all image identifiers and SHA-256 hashes present must
+// agree and match.
 func matchesProductStrict(p Product, target Target) bool {
 	if len(p.Subcomponents) > 0 {
+		return false
+	}
+	if !hashesCompatibleStrict(p.Hashes, target) {
 		return false
 	}
 	var ids []string
@@ -456,7 +477,7 @@ func matchesProductStrict(p Product, target Target) bool {
 			continue
 		}
 		lk := strings.ToLower(strings.TrimSpace(k))
-		if lk == "purl" || strings.HasPrefix(v, "pkg:") || strings.Contains(v, "@sha256:") || strings.Contains(v, "@sha256%3A") || strings.Contains(v, "@sha256%3a") {
+		if lk == "purl" || strings.HasPrefix(strings.ToLower(v), "pkg:") || strings.Contains(v, "@sha256:") || strings.Contains(v, "@sha256%3A") || strings.Contains(v, "@sha256%3a") {
 			ids = append(ids, v)
 		}
 	}
@@ -472,9 +493,12 @@ func matchesProductStrict(p Product, target Target) bool {
 }
 
 // matchesProductLoose reports whether a non-not_affected statement could cover
-// target — allowing tags, subcomponents, unpinned repo refs, or a product @id
-// URI previously bound to target.
+// target — allowing tags, subcomponents, unpinned repo refs, SHA-256 product
+// hashes, or a product @id URI previously bound to target.
 func matchesProductLoose(p Product, target Target, boundIDs map[string]bool) bool {
+	if hashesMatchLoose(p.Hashes, target) {
+		return true
+	}
 	if id := strings.TrimSpace(p.ID); id != "" {
 		if boundIDs[id] || matchesIDLoose(id, target) {
 			return true
@@ -488,15 +512,62 @@ func matchesProductLoose(p Product, target Target, boundIDs map[string]bool) boo
 	return false
 }
 
+func isSHA256Key(k string) bool {
+	lk := strings.ToLower(strings.TrimSpace(k))
+	return lk == "sha-256" || lk == "sha256"
+}
+
+func normalizeSHA256Hash(v string) (string, bool) {
+	v = strings.ToLower(strings.TrimSpace(v))
+	v = strings.TrimPrefix(v, "sha256:")
+	if len(v) != 64 {
+		return "", false
+	}
+	for _, c := range v {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return "", false
+		}
+	}
+	return "sha256:" + v, true
+}
+
+func hashesCompatibleStrict(hashes map[string]string, target Target) bool {
+	for k, v := range hashes {
+		if !isSHA256Key(k) {
+			continue
+		}
+		d, ok := normalizeSHA256Hash(v)
+		if !ok || !digestMatches(d, target) {
+			return false
+		}
+	}
+	return true
+}
+
+func hashesMatchLoose(hashes map[string]string, target Target) bool {
+	for k, v := range hashes {
+		if !isSHA256Key(k) {
+			continue
+		}
+		if d, ok := normalizeSHA256Hash(v); ok && digestMatches(d, target) {
+			return true
+		}
+	}
+	return false
+}
+
 func matchesIDStrict(raw string, target Target) bool {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return false
 	}
-	beforeFrag, _, _ := strings.Cut(raw, "#")
+	beforeFrag, frag, hasFrag := strings.Cut(raw, "#")
+	if hasFrag && strings.TrimSpace(frag) != "" {
+		return false // subpath-scoped PURLs cannot grant a whole-image exclusion
+	}
 	base, rawQuery, hasQuery := strings.Cut(beforeFrag, "?")
 
-	if strings.HasPrefix(base, "pkg:") {
+	if strings.HasPrefix(strings.ToLower(base), "pkg:") {
 		return matchesPURLStrict(base, rawQuery, hasQuery, target)
 	}
 	if hasQuery {
@@ -515,7 +586,7 @@ func matchesIDLoose(raw string, target Target) bool {
 	}
 	beforeFrag, _, _ := strings.Cut(raw, "#")
 	base, rawQuery, hasQuery := strings.Cut(beforeFrag, "?")
-	if strings.HasPrefix(base, "pkg:") {
+	if strings.HasPrefix(strings.ToLower(base), "pkg:") {
 		return matchesPURLLoose(base, rawQuery, hasQuery, target)
 	}
 	// Strip optional @digest or :tag and check canonical repo/tag.
@@ -557,7 +628,7 @@ func matchesPURLStrict(base, rawQuery string, hasQuery bool, target Target) bool
 	if err != nil || !canonicalOfficialRepo(namePart, target.Repo) {
 		return false
 	}
-	return qualifiersMatch(rawQuery, hasQuery, target)
+	return qualifiersMatch(rawQuery, hasQuery, target, true)
 }
 
 func matchesPURLLoose(base, rawQuery string, hasQuery bool, target Target) bool {
@@ -583,53 +654,120 @@ func matchesPURLLoose(base, rawQuery string, hasQuery bool, target Target) bool 
 			return false
 		}
 	} else if hasQuery && rawQuery != "" {
-		if q, err := url.ParseQuery(rawQuery); err == nil {
-			if tag := strings.TrimSpace(q.Get("tag")); tag != "" && !tagMatchesLoose(tag, target) {
-				return false
+		if q, err := parseNormalizedQuery(rawQuery); err == nil {
+			if tags := q["tag"]; len(tags) > 0 {
+				matched := false
+				for _, tag := range tags {
+					if tagMatchesLoose(tag, target) {
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					return false
+				}
 			}
 		}
 	}
-	return qualifiersMatch(rawQuery, hasQuery, target)
+	return qualifiersMatch(rawQuery, hasQuery, target, false)
 }
 
 func cutContainerPURL(base string) (string, bool) {
-	if rest, ok := strings.CutPrefix(base, "pkg:oci/"); ok {
-		return rest, true
+	lower := strings.ToLower(base)
+	if strings.HasPrefix(lower, "pkg:oci/") {
+		return base[len("pkg:oci/"):], true
 	}
-	if rest, ok := strings.CutPrefix(base, "pkg:docker/"); ok {
-		return rest, true
+	if strings.HasPrefix(lower, "pkg:docker/") {
+		return base[len("pkg:docker/"):], true
 	}
 	return "", false
 }
 
-func qualifiersMatch(rawQuery string, hasQuery bool, target Target) bool {
+// parseNormalizedQuery parses URL query qualifiers with lowercase keys per
+// PURL specification and retains every non-empty value for each key.
+func parseNormalizedQuery(rawQuery string) (map[string][]string, error) {
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]string{}
+	for k, vals := range q {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		for _, v := range vals {
+			if v = strings.TrimSpace(v); v != "" {
+				out[lk] = append(out[lk], v)
+			}
+		}
+	}
+	return out, nil
+}
+
+func qualifiersMatch(rawQuery string, hasQuery bool, target Target, strict bool) bool {
 	if !hasQuery || rawQuery == "" {
 		return true
 	}
-	q, err := url.ParseQuery(rawQuery)
+	q, err := parseNormalizedQuery(rawQuery)
 	if err != nil {
 		return false
 	}
-	if repoURL := strings.TrimSpace(q.Get("repository_url")); repoURL != "" {
-		if !canonicalOfficialRepoURL(repoURL, target.Repo) {
+	checkAllOrAny := func(vals []string, pred func(string) bool) bool {
+		if len(vals) == 0 {
+			return true
+		}
+		if strict {
+			for _, v := range vals {
+				if !pred(v) {
+					return false
+				}
+			}
+			return true
+		}
+		for _, v := range vals {
+			if pred(v) {
+				return true
+			}
+		}
+		return false
+	}
+	if !checkAllOrAny(q["repository_url"], func(v string) bool {
+		return canonicalOfficialRepoURL(v, target.Repo)
+	}) {
+		return false
+	}
+	if !checkAllOrAny(q["os"], func(v string) bool {
+		return strings.ToLower(v) == "linux"
+	}) {
+		return false
+	}
+	if archs := q["arch"]; len(archs) > 0 {
+		if strict && target.Arch == "" {
+			first := normalizeArch(archs[0])
+			for _, v := range archs[1:] {
+				if normalizeArch(v) != first {
+					return false
+				}
+			}
+		}
+		if !checkAllOrAny(archs, func(v string) bool {
+			a := normalizeArch(v)
+			return target.Arch == "" || a == normalizeArch(target.Arch)
+		}) {
 			return false
 		}
 	}
-	if osVal := strings.ToLower(strings.TrimSpace(q.Get("os"))); osVal != "" && osVal != "linux" {
-		return false
-	}
-	if archVal := normalizeArch(q.Get("arch")); archVal != "" && target.Arch != "" && archVal != normalizeArch(target.Arch) {
-		return false
-	}
-	if platVal := strings.TrimSpace(q.Get("platform")); platVal != "" {
-		osPart, archPart, hasSlash := strings.Cut(strings.ToLower(platVal), "/")
-		if hasSlash {
+	if plats := q["platform"]; len(plats) > 0 {
+		if !checkAllOrAny(plats, func(v string) bool {
+			osPart, archPart, hasSlash := strings.Cut(strings.ToLower(v), "/")
+			if !hasSlash {
+				return !strict
+			}
 			if osPart != "" && osPart != "linux" {
 				return false
 			}
-			if a := normalizeArch(archPart); a != "" && target.Arch != "" && a != normalizeArch(target.Arch) {
-				return false
-			}
+			a := normalizeArch(archPart)
+			return a != "" && (target.Arch == "" || a == normalizeArch(target.Arch))
+		}) {
+			return false
 		}
 	}
 	return true

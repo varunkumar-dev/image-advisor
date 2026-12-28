@@ -657,6 +657,7 @@ func summarizeEPSS(vulns []model.Vuln, scores map[string]epss.Score, missing map
 		seen[v.ID] = st
 	}
 	out := &model.EPSSSummary{}
+	var minDate, maxDate string
 	for id, st := range seen {
 		if missing[strings.ToUpper(id)] {
 			out.Missing++
@@ -667,8 +668,13 @@ func summarizeEPSS(vulns []model.Vuln, scores map[string]epss.Score, missing map
 			continue
 		}
 		out.Scored++
-		if s.Date > out.Date {
-			out.Date = s.Date
+		if s.Date != "" {
+			if minDate == "" || s.Date < minDate {
+				minDate = s.Date
+			}
+			if s.Date > maxDate {
+				maxDate = s.Date
+			}
 		}
 		out.MaxScore = max(out.MaxScore, s.EPSS)
 		if s.EPSS >= epss.HighRiskThreshold {
@@ -685,6 +691,13 @@ func summarizeEPSS(vulns []model.Vuln, scores map[string]epss.Score, missing map
 			if s.EPSS >= epss.HighRiskThreshold {
 				out.HighRiskUnfixed++
 			}
+		}
+	}
+	if minDate != "" {
+		if minDate == maxDate {
+			out.Date = minDate
+		} else {
+			out.Date = minDate + ".." + maxDate
 		}
 	}
 	return out

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -65,6 +66,14 @@ func (e *PartialError) Error() string {
 
 func (e *PartialError) Unwrap() error { return e.Err }
 
+func validScore(s *Score) bool {
+	if s == nil {
+		return false
+	}
+	return !math.IsNaN(s.EPSS) && !math.IsInf(s.EPSS, 0) && s.EPSS >= 0 && s.EPSS <= 1 &&
+		!math.IsNaN(s.Percentile) && !math.IsInf(s.Percentile, 0) && s.Percentile >= 0 && s.Percentile <= 1
+}
+
 type cachedEntry struct {
 	Unscored bool   `json:"unscored,omitempty"`
 	Score    *Score `json:"score,omitempty"`
@@ -105,7 +114,7 @@ func (c *Client) Scores(ctx context.Context, ids []string) (map[string]Score, ca
 		b, used, fresh, found := c.Cache.Peek("epss/2/"+id, ttl)
 		if found {
 			var e cachedEntry
-			if err := json.Unmarshal(b, &e); err == nil {
+			if err := json.Unmarshal(b, &e); err == nil && (e.Unscored || validScore(e.Score)) {
 				if fresh || offline {
 					info = info.Oldest(used)
 					resolved++
@@ -208,11 +217,11 @@ func (c *Client) fetch(ctx context.Context, chunk []string) ([]Score, error) {
 	out := make([]Score, 0, len(raw.Data))
 	for _, row := range raw.Data {
 		score, err := strconv.ParseFloat(row.EPSS, 64)
-		if err != nil || score < 0 || score > 1 {
+		if err != nil || math.IsNaN(score) || math.IsInf(score, 0) || score < 0 || score > 1 {
 			return nil, fmt.Errorf("epss: invalid score %q for %s", row.EPSS, row.CVE)
 		}
 		pct, err := strconv.ParseFloat(row.Percentile, 64)
-		if err != nil || pct < 0 || pct > 1 {
+		if err != nil || math.IsNaN(pct) || math.IsInf(pct, 0) || pct < 0 || pct > 1 {
 			return nil, fmt.Errorf("epss: invalid percentile %q for %s", row.Percentile, row.CVE)
 		}
 		out = append(out, Score{

@@ -108,16 +108,24 @@ func Parse(b []byte) (Contents, error) {
 	// omit arch= but link subpackages to their origin via GENERATED_FROM while
 	// duplicating only the children's files on the synthetic origin.
 	syntheticSources := map[string]bool{}
+	hasArchPkg := map[model.Package]bool{}
 	for _, u := range system {
-		if u.Qualifiers.Map()["arch"] != "" {
+		if arch := strings.ToLower(strings.TrimSpace(u.Qualifiers.Map()["arch"])); arch != "" {
 			if src := upstreamName(u); src != "" {
 				syntheticSources[src] = true
+			}
+			if eco != "" && u.Version != "" {
+				hasArchPkg[installedSystemPackage(eco, u)] = true
 			}
 		}
 	}
 	syntheticSourceIDs := syntheticSourcePackages(doc.Relationships)
 	pkgs := map[model.Package]bool{}
-	installed := map[model.Package]bool{}
+	type installedKey struct {
+		pkg  model.Package
+		arch string
+	}
+	installed := map[installedKey]bool{}
 	covered := false // whether the distribution's own packages will be checked
 	for k, u := range system {
 		out.HasShell = out.HasShell || slices.Contains([]string{"bash", "dash", "busybox"}, u.Name)
@@ -132,8 +140,12 @@ func Parse(b []byte) (Contents, error) {
 			for _, p := range sys {
 				pkgs[p], covered = true, true
 			}
-			if u.Qualifiers.Map()["arch"] != "" || (!syntheticSources[u.Name] && !syntheticSourceIDs[systemPkgID[k]]) {
-				installed[installedSystemPackage(eco, u)] = true
+			arch := strings.ToLower(strings.TrimSpace(u.Qualifiers.Map()["arch"]))
+			inst := installedSystemPackage(eco, u)
+			if arch != "" {
+				installed[installedKey{pkg: inst, arch: arch}] = true
+			} else if !hasArchPkg[inst] && !syntheticSources[u.Name] && !syntheticSourceIDs[systemPkgID[k]] {
+				installed[installedKey{pkg: inst}] = true
 			}
 		}
 	}
@@ -149,7 +161,7 @@ func Parse(b []byte) (Contents, error) {
 		if p := languagePackage(u); p.Version != "" {
 			pkgs[p] = true
 			if !pipVendored[id] {
-				installed[p] = true
+				installed[installedKey{pkg: p}] = true
 			}
 		}
 	}
