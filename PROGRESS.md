@@ -5,9 +5,10 @@ What is done, what is not, and how the results compare with Trivy.
 ## Done
 
 - **Core engine and command line.** The same data always gives the same answer.
-- **MCP server.** A test client gets a pinned image from the real program.
+- **MCP server.** A test client gets a recommended image from the real program.
 - **Fair comparison across distributions.** Vulnerabilities with no fix don't count, unless they're being used in attacks. Counting them made Alpine win in all 13 image families we checked that offer it alongside Debian or Ubuntu, and leaving them out made it lose in 11. So since 28 December 2026 the score only ranks images with the same C library. The answer recommends the best one with glibc and the best one with musl, and says how to choose.
 - **Trials in three AI coding agents**, on 24 and 25 December 2026. The model called the tool without being asked in every project: 2 of 2 in Claude Code, 1 of 1 in Codex and 2 of 2 in Antigravity. Every image built and ran.
+- **Plain names by default**, since 29 December 2026. In a trial on Glama, the agent copied the digest of the amd64 build into its `FROM` lines, so they gave the wrong build on a Mac with Apple silicon. The answer now has one digest per image, for every processor type, and agents are told to use it only in projects that already pin their images. Claude Code and Codex then got it right in 3 of 3 trials each: a new project, one that pins its images, and a general question.
 - **Live lookups** for all Docker Official Images. They replaced the saved scans.
 - **Ready-made downloads.** The Release workflow, started by hand with a version number, builds them for macOS, Linux and Windows, with the licences of the code they contain, and puts them in a draft release, along with one MCP bundle for all systems and its entry for the MCP registry. Publishing the draft makes the version tag and lists the version in the MCP registry.
 - **Updates on request.** `image-advisor update` replaces the program with the newest release. AI coding agents are told to ask the user first. The part for Windows is tested with stand-ins, but hasn't run on Windows.

@@ -255,7 +255,7 @@ func TestOneRecommendationForEachLibc(t *testing.T) {
 			t.Errorf("%s: %q", c.name, res.HowToChoose)
 		}
 		for _, i := range res.Recommendations {
-			if i.DigestByArch["amd64"] != "sha256:amd64" || !strings.HasPrefix(i.Summary, i.Image+" ") && !strings.HasSuffix(i.Summary, "for "+i.Image+" (amd64).") || !strings.HasPrefix(i.Why, i.Image) {
+			if i.Pinned != i.Image+"@sha256:"+strings.TrimPrefix(i.Image, "python:") || !strings.HasPrefix(i.Summary, i.Image+" ") && !strings.HasSuffix(i.Summary, "for "+i.Image+" (amd64).") || !strings.HasPrefix(i.Why, i.Image) {
 				t.Errorf("%s: incomplete recommendation %+v", c.name, i)
 			}
 		}
@@ -285,7 +285,7 @@ func TestNextStepsForTwoRecommendations(t *testing.T) {
 		i.Platforms[0].Vulns = []model.Vuln{{ID: "CVE-1", Severity: "LOW"}}
 		return i
 	}
-	const back = "If the build or tests fail on python:alpine because of the image, use python:slim instead."
+	const back = "If you chose python:alpine and the build or tests fail because of the image, use python:slim instead."
 	for _, c := range []struct {
 		name   string
 		max    int
@@ -293,8 +293,8 @@ func TestNextStepsForTwoRecommendations(t *testing.T) {
 		want   []string
 	}{
 		{"nothing else", 0, []model.Image{alpine, small("slim", nil)}, []string{back}},
-		{"another glibc one", 0, []model.Image{alpine, small("slim", nil), full}, []string{back, "If they fail on python:slim because of the image, try the next one: python:full@sha256:full"}},
-		{"left out of the answer", 1, []model.Image{alpine, small("slim", nil), full}, []string{back, "If they fail on python:slim because of the image, try the next one: python:full@sha256:full (it scored 90.2, and max_candidates left it out of this answer)"}},
+		{"another glibc one", 0, []model.Image{alpine, small("slim", nil), full}, []string{back, "If they fail on python:slim because of the image, try the next one: python:full"}},
+		{"left out of the answer", 1, []model.Image{alpine, small("slim", nil), full}, []string{back, "If they fail on python:slim because of the image, try the next one: python:full (it scored 90.2, and max_candidates left it out of this answer; its pinned name is python:full@sha256:full)"}},
 		{"another musl one is no help", 0, []model.Image{alpine, small("slim", nil), small("other", func(i *model.Image) { i.Libc, i.Platforms[0].SizeMB = "musl", 60 })}, []string{back}},
 		{"the other glibc one is attacked", 0, []model.Image{alpine, small("slim", nil), attacked(full)}, []string{back, "If they fail on python:slim because of the image, ask the user what to do. Every other glibc image compared contains a vulnerability that is being used in attacks and has no fix yet."}},
 		{"all are attacked", 0, []model.Image{attacked(alpine), attacked(small("slim", nil))}, []string{"If the build or tests fail because of the image, ask the user what to do. Every other image compared that fits contains a vulnerability that is being used in attacks and has no fix yet."}},
@@ -303,7 +303,7 @@ func TestNextStepsForTwoRecommendations(t *testing.T) {
 		s.KEV = []string{"CVE-1"}
 		steps := run(t, s, model.Request{MaxCandidates: c.max}).NextSteps
 		last := len(steps) - 1
-		if last < 3 || !strings.Contains(steps[0], "how_to_choose") || !slices.Equal(steps[2:last], c.want) || !strings.HasPrefix(steps[last], "Tell the user which image you chose and why") {
+		if last < 3 || !strings.Contains(steps[0], "how_to_choose. If you are unsure, start with python:slim. Use the name in image in the FROM line") || !strings.Contains(steps[0], "Use its pinned name, which adds the digest, only if ") || !slices.Equal(steps[2:last], c.want) || !strings.HasPrefix(steps[last], "Tell the user which image you chose and why") {
 			t.Errorf("%s: %q", c.name, steps)
 		}
 	}
@@ -326,13 +326,14 @@ func TestBothRecommendationsAreReported(t *testing.T) {
 		"void":                 both,
 	} {
 		steps := run(t, snap(slim, musl(system)), model.Request{}).NextSteps
-		if got := steps[len(steps)-1]; got != want {
+		if got := steps[len(steps)-1]; got != want+" Add that the numbers are for the build that was checked, and the same name can point to a newer build later." {
 			t.Errorf("%s: %q", system, got)
 		}
 	}
 	// With one recommendation there is nothing to compare.
-	if steps := strings.Join(run(t, snap(slim), model.Request{}).NextSteps, " "); strings.Contains(steps, "Tell the user") {
-		t.Error(steps)
+	steps := run(t, snap(slim), model.Request{}).NextSteps
+	if !strings.HasPrefix(steps[0], "Use python:slim in the FROM line of the Dockerfile. Use its pinned name, ") || strings.Contains(strings.Join(steps, " "), "for both") || !strings.HasPrefix(steps[len(steps)-1], "Tell the user that the numbers are for the build that was checked") {
+		t.Errorf("%q", steps)
 	}
 }
 
@@ -727,13 +728,17 @@ func TestSizeLimitIsExact(t *testing.T) {
 	}
 }
 
-func TestPickNamesTheBuildsThatWereChecked(t *testing.T) {
+// An agent once copied the digest of a single processor type into a Dockerfile,
+// so the answer only has the one that covers every processor type.
+func TestAnswerHasNoDigestForOneProcessorType(t *testing.T) {
 	arm := model.Platform{Arch: "arm64", Digest: "sha256:arm64", SizeMB: 40, Created: "2026-12-20"}
 	x := small("x", func(i *model.Image) { i.Platforms = append(i.Platforms, arm) })
 	y := small("y", func(i *model.Image) { i.Platforms = append(i.Platforms, arm) })
-	res := run(t, snap(x, y), model.Request{Arch: []string{"arm64"}})
-	if !reflect.DeepEqual(res.Recommendations[0].DigestByArch, map[string]string{"arm64": "sha256:arm64"}) || res.RunnersUp[0].DigestByArch != nil {
-		t.Errorf("%+v", res)
+	for _, arch := range [][]string{{"arm64"}, {"amd64", "arm64"}} {
+		b, err := json.Marshal(run(t, snap(x, y), model.Request{Arch: arch}))
+		if got := string(b); err != nil || !strings.Contains(got, `"pinned":"python:x@sha256:x"`) || strings.Contains(got, "sha256:arm64") || strings.Contains(got, "sha256:amd64") {
+			t.Errorf("%v: %v %s", arch, err, got)
+		}
 	}
 }
 
@@ -1014,7 +1019,7 @@ func TestFallbackIsNotUsedInAttacks(t *testing.T) {
 	}
 	pick, clean := small("pick", nil), small("clean", func(i *model.Image) { i.Platforms[0].SizeMB = 1000; i.Platforms[0].Created = "2026-01-01" })
 	res, steps := next(pick, attacked("bad1", 50), attacked("bad2", 60), attacked("bad3", 70), clean)
-	if !strings.Contains(steps, "try the next one: python:clean@") {
+	if !strings.Contains(steps, "try the next one: python:clean") || strings.Contains(steps, "@") {
 		t.Errorf("%s", steps)
 	}
 	if w := strings.Join(res.Warnings, " "); strings.Count(w, "is not a safe fallback") != 3 || !strings.Contains(w, "python:bad1 was compared but is not a safe fallback. It contains a known-exploited vulnerability with no fix yet: CVE-1.") {

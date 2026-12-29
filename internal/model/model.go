@@ -158,19 +158,19 @@ type Recommendation struct {
 
 // Scored is an image that passed every filter.
 type Scored struct {
-	Image  string `json:"image"`
-	Pinned string `json:"pinned"`
-	// DigestByArch names the builds that were checked. Pinned covers every
-	// processor type. Only recommendations have it, to keep the answer short.
-	DigestByArch map[string]string `json:"digest_by_arch,omitempty"`
-	Version      string            `json:"version,omitempty"`
-	Variant      string            `json:"variant"`
-	OS           string            `json:"os"`
-	Libc         string            `json:"libc"`
-	HasShell     bool              `json:"has_shell"`
-	SizeMB       float64           `json:"size_mb"` // rounded up to 0.1
-	Rebuilt      string            `json:"rebuilt"`
-	Supported    string            `json:"supported_until,omitempty"`
+	Image string `json:"image"`
+	// Pinned is the exact build that was checked, for every processor type it
+	// supports. The answer has no other digest, because an agent once copied one
+	// that was for a single processor type into a Dockerfile.
+	Pinned    string  `json:"pinned"`
+	Version   string  `json:"version,omitempty"`
+	Variant   string  `json:"variant"`
+	OS        string  `json:"os"`
+	Libc      string  `json:"libc"`
+	HasShell  bool    `json:"has_shell"`
+	SizeMB    float64 `json:"size_mb"` // rounded up to 0.1
+	Rebuilt   string  `json:"rebuilt"`
+	Supported string  `json:"supported_until,omitempty"`
 	// OSSupported is the same for the Linux distribution underneath.
 	OSSupported string  `json:"os_supported_until,omitempty"`
 	Score       float64 `json:"score"`
