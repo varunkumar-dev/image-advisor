@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"regexp"
@@ -18,19 +19,19 @@ import (
 const (
 	defaultCandidates = 5
 	maxCandidates     = 10
-	tieMargin         = 3.0 // scores this close are treated as equal
 	exploitedPenalty  = 20.0
 	penaltyScale      = 50.0
+	packageBaseCount  = 75.0 // full package-count marks at or below this; 0 at 10x (750)
 	dateLayout        = "2006-01-02"
 	cannotCheck       = "cannot-check"
 )
 
-type weights struct{ security, rebuild, support, trust, size float64 }
+type weights struct{ security, packages, rebuild, support, trust, size float64 }
 
 var presets = map[string]weights{
-	"security": {60, 10, 10, 10, 10},
-	"balanced": {45, 10, 10, 10, 25},
-	"size":     {30, 10, 10, 10, 40},
+	"security": {60, 5, 10, 10, 5, 10},
+	"balanced": {45, 5, 10, 10, 5, 25},
+	"size":     {35, 5, 10, 10, 5, 35},
 }
 
 var severityPoints = map[string]float64{"CRITICAL": 8, "HIGH": 3, "MEDIUM": 1, "UNKNOWN": 1, "LOW": 0.2}
@@ -172,7 +173,7 @@ func Recommend(s model.Snapshot, r model.Request, asOf time.Time) (model.Result,
 		sort.Strings(names)
 		return model.Result{}, fmt.Errorf("choose a family from the supported list: %s", strings.Join(names, ", "))
 	}
-	res := model.Result{UseCase: r.UseCase, Arch: r.Arch, RunnersUp: []model.Scored{}, OtherCompared: []model.Scored{}, OtherVariants: []string{}, Rejected: []model.Rejected{},
+	res := model.Result{UseCase: r.UseCase, Arch: r.Arch, Recommendations: []model.Recommendation{}, RunnersUp: []model.Scored{}, OtherCompared: []model.Scored{}, OtherVariants: []string{}, Rejected: []model.Rejected{},
 		Warnings: []string{}, NextSteps: []string{},
 		Freshness: model.Freshness{CheckedAt: s.CheckedAt, Sources: []string{}}}
 
@@ -214,35 +215,77 @@ func Recommend(s model.Snapshot, r model.Request, asOf time.Time) (model.Result,
 		}
 		return res, nil
 	}
-	kept = rank(kept)
-	res.Summary = summary(kept[0], r.Arch, s.KEV != nil)
-	res.Tiebreaker = tiebreaker(kept)
-	res.Why = why(kept, res)
-	for n := range kept {
-		kept[n].SizeMB = shownMB(kept[n].SizeMB) // the exact size decided ties
+	ranked := rank(kept)
+	best := recommended(ranked)
+	// Each group is what one recommendation was ranked with, best first.
+	groups := [][]model.Scored{ranked}
+	if len(best) == 2 {
+		groups = [][]model.Scored{withLibc(ranked, glibc), withLibc(ranked, musl)}
+		res.HowToChoose = howToChoose(best[0], best[1], r.Family)
 	}
-	ranked := kept
-	if len(kept) > r.MaxCandidates {
-		kept = kept[:r.MaxCandidates]
-	}
-	res.Pick = &kept[0]
-	for _, i := range fit {
-		if i.Ref() != res.Pick.Image {
-			continue
-		}
-		res.Pick.DigestByArch = map[string]string{}
+	for n, i := range best {
+		rec := model.Recommendation{Scored: i, Summary: summary(i, r.Arch, s.KEV != nil), Why: why(groups[n], len(best) == 2, res.Rejected)}
+		rec.SizeMB = ShownMB(i.SizeMB) // the exact size decided ties
+		at := slices.IndexFunc(fit, func(f model.Image) bool { return f.Ref() == i.Image })
+		rec.DigestByArch = map[string]string{}
 		for _, a := range r.Arch {
-			p, _ := platform(i, a)
-			res.Pick.DigestByArch[a] = p.Digest
+			p, _ := platform(fit[at], a)
+			rec.DigestByArch[a] = p.Digest
 		}
+		res.Recommendations = append(res.Recommendations, rec)
 	}
-	rest := kept[1:]
+	// Recommendations are always shown. MaxCandidates limits the rest.
+	rest := slices.DeleteFunc(slices.Clone(ranked), func(i model.Scored) bool { return isOneOf(i, best) })
+	rest = rest[:min(len(rest), max(0, r.MaxCandidates-len(best)))]
+	for n := range rest {
+		rest[n].SizeMB = ShownMB(rest[n].SizeMB)
+	}
 	n := min(2, len(rest))
 	res.RunnersUp = append(res.RunnersUp, rest[:n]...)
 	res.OtherCompared = append(res.OtherCompared, rest[n:]...)
-	res.Warnings = append(res.Warnings, warnings(ranked, len(kept), mixed, r)...)
-	res.NextSteps = nextSteps(ranked, len(kept))
+	res.Warnings = append(res.Warnings, warnings(best, rest, mixed, r)...)
+	res.NextSteps = nextSteps(best, groups, slices.Concat(best, rest))
 	return res, nil
+}
+
+func glibc(i model.Scored) bool { return i.Libc == "glibc" }
+
+// musl also covers an image that uses musl on only some processor types.
+func musl(i model.Scored) bool { return strings.Contains(i.Libc, "musl") }
+
+// alpine also covers an image that is Alpine on only some processor types.
+func alpine(i model.Scored) bool { return strings.Contains(i.OS, "alpine") }
+
+func withLibc(ranked []model.Scored, is func(model.Scored) bool) []model.Scored {
+	return slices.DeleteFunc(slices.Clone(ranked), func(i model.Scored) bool { return !is(i) })
+}
+
+func isOneOf(i model.Scored, list []model.Scored) bool {
+	return slices.ContainsFunc(list, func(o model.Scored) bool { return o.Image == i.Image })
+}
+
+// recommended returns the best image with glibc and the best one with musl. The
+// score cannot choose between those two: Debian lists vulnerabilities that have
+// no fix and Alpine mostly does not, and whether a project works with musl is
+// not something that can be looked up. Only the first image is returned when
+// there is no such choice, when it has no C library at all, or when one of the
+// two is being attacked and a better one is not.
+func recommended(ranked []model.Scored) []model.Scored {
+	g, m := slices.IndexFunc(ranked, glibc), slices.IndexFunc(ranked, musl)
+	if g < 0 || m < 0 || (g != 0 && m != 0) || attacked(ranked[g]) != attacked(ranked[0]) || attacked(ranked[m]) != attacked(ranked[0]) {
+		return []model.Scored{ranked[0]}
+	}
+	return []model.Scored{ranked[g], ranked[m]}
+}
+
+// howToChoose gives the one rule for choosing between two recommendations, so
+// that the same project gets the same image every time.
+func howToChoose(glibc, musl model.Scored, family string) string {
+	out := fmt.Sprintf("Use %s if everything the project installs works with musl, the C library in Alpine. If not, or if you are unsure, use %s, which has glibc. Do not choose by the vulnerability totals alone.", musl.Image, glibc.Image)
+	if family == "postgres" {
+		out += " If the database already has data, keep the C library it was created with: the two can sort text differently, which breaks existing indexes."
+	}
+	return out
 }
 
 // defaultCycle is the newest supported release line that Docker publishes. Families
@@ -482,7 +525,7 @@ func reject(i model.Image, s model.Snapshot, f model.Family, r model.Request, wa
 	for _, a := range r.Arch {
 		p, _ := platform(i, a)
 		if r.MaxSizeMB > 0 && p.SizeMB > r.MaxSizeMB {
-			return "size", fmt.Sprintf("is %.1f MB on %s", shownMB(p.SizeMB), a)
+			return "size", fmt.Sprintf("is %.1f MB on %s", ShownMB(p.SizeMB), a)
 		}
 		for _, v := range p.Vulns {
 			if v.Fixable && slices.Contains(s.KEV, v.ID) {
@@ -498,14 +541,16 @@ func reject(i model.Image, s model.Snapshot, f model.Family, r model.Request, wa
 // and the lowest counts, so an image that is better on every one of them is
 // better overall.
 func score(i model.Image, s model.Snapshot, archs []string, w weights, asOf time.Time) model.Scored {
-	out := model.Scored{Image: i.Ref(), Pinned: i.Pinned(), Version: most(i.Patch, i.Version), Variant: variantName(i.Variant), OS: i.OS + " " + i.OSVersion, Libc: i.Libc, HasShell: i.HasShell, OSSupported: i.OSEOL}
+	out := model.Scored{Image: i.Ref(), Pinned: i.Pinned(), Version: most(i.Patch, i.Version), Variant: variantName(i.Variant), OS: strings.TrimSpace(i.OS + " " + i.OSVersion), Libc: i.Libc, HasShell: i.HasShell, OSSupported: i.OSEOL}
 	shared := model.Breakdown{}
+	rtSup, hasRuntimeSupport := 0.0, false
 	if c, ok := cycleOf(s.Families[i.Family], i.Version); ok {
 		out.Supported = c.EOL
 		if t, err := time.Parse(dateLayout, c.EOL); err == nil {
-			shared.Support = w.support * clamp(days(asOf, t)/30.4/24)
+			rtSup, hasRuntimeSupport = clamp(days(asOf, t)/30.4/24), true
 		}
 	}
+	hasPlatformOSEOL := slices.ContainsFunc(i.Platforms, func(pl model.Platform) bool { return pl.OSEOL != "" })
 	if i.Publisher == "official" || i.Publisher == "verified" {
 		shared.Trust = w.trust
 	}
@@ -520,21 +565,42 @@ func score(i model.Image, s model.Snapshot, archs []string, w weights, asOf time
 		}
 		out.SizeMB = max(out.SizeMB, p.SizeMB)
 		b := shared
+		if hasRuntimeSupport {
+			sup := rtSup
+			platOS := p.OS
+			if platOS == "" {
+				platOS = i.OS
+			}
+			if platOS != "scratch" {
+				osEOL := p.OSEOL
+				if osEOL == "" && !hasPlatformOSEOL {
+					osEOL = i.OSEOL
+				}
+				if osT, err := time.Parse(dateLayout, osEOL); err == nil {
+					sup = min(sup, clamp(days(asOf, osT)/30.4/12))
+				} else {
+					sup = 0
+				}
+			}
+			b.Support = w.support * sup
+		}
 		b.Security = w.security / (1 + penalty(p.Vulns, s.KEV)/penaltyScale)
+		b.Packages = w.packages * clamp(1-math.Log10(max(float64(packageCount(p)), packageBaseCount)/packageBaseCount))
 		if t, err := time.Parse(dateLayout, p.Created); err == nil {
 			b.Rebuild = w.rebuild * clamp((90-days(t, asOf))/(90-14))
 		}
 		b.Size = w.size * clamp(1-math.Log10(max(p.SizeMB, 10)/10)/2)
-		total := b.Security + b.Rebuild + b.Support + b.Trust + b.Size
-		out.ScoreByArch[a] = round(total)
-		if total < lowest {
-			lowest, out.ScoredArch = total, a
-			out.Breakdown = model.Breakdown{Security: round(b.Security), Rebuild: round(b.Rebuild), Support: round(b.Support), Trust: round(b.Trust), Size: round(b.Size)}
-		} else if total == lowest {
+		total := b.Security + b.Packages + b.Rebuild + b.Support + b.Trust + b.Size
+		rounded := round(total)
+		out.ScoreByArch[a] = rounded
+		if rounded < lowest {
+			lowest, out.ScoredArch = rounded, a
+			out.Breakdown = model.Breakdown{Security: round(b.Security), Packages: round(b.Packages), Rebuild: round(b.Rebuild), Support: round(b.Support), Trust: round(b.Trust), Size: round(b.Size)}
+		} else if rounded == lowest {
 			out.ScoredArch = "" // no single one is the lowest
 		}
 	}
-	out.Score = round(lowest)
+	out.Score = lowest
 	out.Vulns = countVulns(i, s.KEV, archs)
 	if len(archs) == 1 {
 		out.ScoreByArch, out.ScoredArch = nil, ""
@@ -561,6 +627,15 @@ func penalty(vulns []model.Vuln, kev []string) float64 {
 		}
 	}
 	return sum + exploitedPenalty*float64(len(exploited))
+}
+
+// packageCount returns the number of installed packages on a platform, falling
+// back to len(p.Packages) for synthetic snapshots that omit PackageCount.
+func packageCount(p model.Platform) int {
+	if p.PackageCount > 0 {
+		return p.PackageCount
+	}
+	return len(p.Packages)
 }
 
 // countVulns counts each vulnerability once. The same one can be worse, or lack
@@ -606,7 +681,9 @@ func count(vulns []model.Vuln) (out model.VulnCount, partly int) {
 	}
 	for _, f := range all {
 		out.Total++
-		if f.fixed {
+		if !f.fixed {
+			out.Unfixed++
+		} else {
 			out.Fixable++
 			if f.unfixed {
 				partly++
@@ -625,45 +702,38 @@ func clamp(v float64) float64         { return max(0, min(1, v)) }
 func days(from, to time.Time) float64 { return math.Floor(to.Sub(from).Hours() / 24) }
 func round(v float64) float64         { return math.Round(v*10) / 10 }
 
-// shownMB rounds a size up, so that an image never looks smaller than a limit
+// ShownMB rounds a size up, so that an image never looks smaller than a limit
 // that it is over. The small number keeps 1.1 from becoming 1.2.
-func shownMB(v float64) float64 { return math.Ceil(v*10-1e-6) / 10 }
+func ShownMB(v float64) float64 { return math.Ceil(v*10-1e-6) / 10 }
 
 // attacked reports whether the image has a vulnerability that is being used in
 // attacks. Those with a fix were rejected earlier, so this one has none.
 func attacked(i model.Scored) bool { return len(i.Vulns.KnownExploited) > 0 }
 
 // rank puts every image that is not attacked first, and orders each group by
-// score.
+// score. The smaller download decides between equal scores.
 func rank(in []model.Scored) []model.Scored {
-	return append(byScore(slices.DeleteFunc(slices.Clone(in), attacked)),
-		byScore(slices.DeleteFunc(slices.Clone(in), func(i model.Scored) bool { return !attacked(i) }))...)
-}
-
-// byScore sorts by score. Images within tieMargin of the leader are ordered by
-// glibc first, then size, because the score is not precise enough to split them.
-func byScore(left []model.Scored) []model.Scored {
-	sort.Slice(left, func(i, j int) bool {
-		if left[i].Score != left[j].Score {
-			return left[i].Score > left[j].Score
-		}
-		return left[i].Image < left[j].Image
-	})
-	out := make([]model.Scored, 0, len(left))
-	for len(left) > 0 {
-		best := 0
-		for i := range left {
-			if tie(left[0].Score, left[i].Score) && better(left[i], left[best]) {
-				best = i
+	out := slices.Clone(in)
+	slices.SortFunc(out, func(a, b model.Scored) int {
+		if attacked(a) != attacked(b) {
+			if attacked(b) {
+				return -1
 			}
+			return 1
 		}
-		out = append(out, left[best])
-		left = slices.Delete(left, best, best+1)
-	}
+		return cmp.Or(cmp.Compare(b.Score, a.Score), cmp.Compare(a.SizeMB, b.SizeMB), cmp.Compare(a.Image, b.Image))
+	})
 	return out
 }
 
-// summary puts the pick's vulnerabilities in words, because an empty list of
+func known(n int) string {
+	if n == 1 {
+		return "1 known vulnerability"
+	}
+	return fmt.Sprintf("%d known vulnerabilities", n)
+}
+
+// summary puts an image's vulnerabilities in words, because an empty list of
 // known-exploited ones is easily misread as no vulnerabilities at all.
 func summary(pick model.Scored, archs []string, kevRead bool) string {
 	v := pick.Vulns
@@ -671,11 +741,7 @@ func summary(pick model.Scored, archs []string, kevRead bool) string {
 	if v.Total == 0 {
 		return "No known vulnerabilities were found in the software listed for " + checked + "."
 	}
-	noun := "vulnerabilities"
-	if v.Total == 1 {
-		noun = "vulnerability"
-	}
-	out := fmt.Sprintf("%s has %d known %s. ", checked, v.Total, noun)
+	out := checked + " has " + known(v.Total) + ". "
 	if v.Fixable == 0 {
 		out += "No update fixes any of them yet."
 	} else {
@@ -698,25 +764,21 @@ func summary(pick model.Scored, archs []string, kevRead bool) string {
 
 // tiebreaker explains a pick that the score alone did not decide.
 func tiebreaker(ranked []model.Scored) string {
-	ranked = rivals(ranked)
-	top := 0.0
-	for _, i := range ranked {
-		top = max(top, i.Score)
-	}
-	var tied []string
-	last := ""
-	for _, i := range ranked[1:] {
-		if tie(top, i.Score) {
-			tied = append(tied, i.Image)
-			if i.SizeMB == ranked[0].SizeMB && (i.Libc == "glibc") == (ranked[0].Libc == "glibc") {
-				last = ", then the first name in the alphabet"
-			}
+	pick, last := ranked[0], ""
+	var same []string
+	for _, i := range rivals(ranked)[1:] {
+		if i.Score != pick.Score {
+			break
+		}
+		same = append(same, i.Image)
+		if i.SizeMB == pick.SizeMB {
+			last = ", then the first name in the alphabet"
 		}
 	}
-	if len(tied) == 0 {
+	if len(same) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("Scores within %.0f points of the best count as a tie, which glibc wins, then the smaller download%s. That put %s ahead of %s.", tieMargin, last, ranked[0].Image, strings.Join(tied, ", "))
+	return fmt.Sprintf("Images with the same score are decided by the smaller download%s. That put %s ahead of %s.", last, pick.Image, strings.Join(same, ", "))
 }
 
 // rivals are the pick and the images that only the score put behind it.
@@ -728,13 +790,13 @@ func rivals(ranked []model.Scored) []model.Scored {
 	return ranked[:n]
 }
 
-// passedOver explains a pick that went ahead of images with about the same score
-// or a better one, because those are being attacked.
+// passedOver explains a pick that went ahead of attacked images that would
+// otherwise have beaten it.
 func passedOver(ranked []model.Scored) string {
 	pick := ranked[0]
 	var out []string
 	for _, i := range ranked[len(rivals(ranked)):] {
-		if tie(pick.Score, i.Score) {
+		if i.Score > pick.Score || (i.Score == pick.Score && i.SizeMB < pick.SizeMB) {
 			out = append(out, fmt.Sprintf("%s (%.1f points)", i.Image, i.Score))
 		}
 	}
@@ -744,34 +806,41 @@ func passedOver(ranked []model.Scored) string {
 	return fmt.Sprintf("%s (%.1f points) goes ahead of %s, because an image with a vulnerability that is being used in attacks only comes first when no other image compared fits.", pick.Image, pick.Score, strings.Join(out, ", "))
 }
 
-// why says in a sentence what put the pick first. It needs every ranked image,
-// including those that MaxCandidates leaves out of the answer.
-func why(ranked []model.Scored, res model.Result) string {
-	pick := ranked[0]
-	if over := passedOver(ranked); over != "" {
-		return strings.TrimSpace(over + " " + res.Tiebreaker)
+// why says in a sentence what put the first of the ranked images there. They are
+// every image it was ranked with, including those that MaxCandidates leaves out
+// of the answer. With byLibc, those are only the ones with the same C library.
+func why(ranked []model.Scored, byLibc bool, rejected []model.Rejected) string {
+	pick, only := ranked[0], " is the only image "
+	if byLibc && glibc(pick) {
+		only = " is the only glibc image "
+	} else if byLibc {
+		only = " is the only musl image "
 	}
-	if res.Tiebreaker != "" {
-		return res.Tiebreaker
+	tied := tiebreaker(ranked)
+	if over := passedOver(ranked); over != "" {
+		return strings.TrimSpace(over + " " + tied)
+	}
+	if tied != "" {
+		return tied
 	}
 	if len(ranked) == 1 {
 		others := 0
-		for _, x := range res.Rejected {
+		for _, x := range rejected {
 			// Nobody asked for these, so they were never in the running.
 			if x.Filter != "version" && x.Filter != "variant" {
 				others++
 			}
 		}
-		switch others {
-		case 0:
-			return pick.Image + " is the only image compared that fits the request."
-		case 1:
+		switch {
+		case others == 0 || byLibc:
+			return pick.Image + only + "compared that fits the request."
+		case others == 1:
 			return pick.Image + " is the only image left. The other one was rejected for the reason below."
 		}
 		return fmt.Sprintf("%s is the only image left. The other %d were rejected for the reasons below.", pick.Image, others)
 	}
 	if len(rivals(ranked)) == 1 {
-		return pick.Image + " is the only image compared that fits the request and has no vulnerability that is being used in attacks."
+		return pick.Image + only + "compared that fits the request and has no vulnerability that is being used in attacks."
 	}
 	next := ranked[1]
 	p, n := pick.Breakdown, next.Breakdown
@@ -782,6 +851,7 @@ func why(ranked []model.Scored, res model.Result) string {
 	}{
 		{p.Security - n.Security, "its vulnerabilities cost it fewer points"},
 		{p.Size - n.Size, "it is a smaller download"},
+		{p.Packages - n.Packages, "it has fewer installed packages"},
 		{p.Support - n.Support, "it is supported for longer"},
 		{p.Rebuild - n.Rebuild, "it was rebuilt more recently"},
 		{p.Trust - n.Trust, "its publisher is more trusted"},
@@ -790,27 +860,24 @@ func why(ranked []model.Scored, res model.Result) string {
 			reason, lead = c.reason, c.lead
 		}
 	}
+	if lead <= 0 {
+		return fmt.Sprintf("%s scored %.1f points more than the runner-up, %s.", pick.Image, pick.Score-next.Score, next.Image)
+	}
 	return fmt.Sprintf("%s scored %.1f points more than the runner-up, %s, mainly because %s.", pick.Image, pick.Score-next.Score, next.Image, reason)
-}
-
-func tie(top, score float64) bool { return top-score < tieMargin+1e-9 }
-
-func better(a, b model.Scored) bool {
-	if (a.Libc == "glibc") != (b.Libc == "glibc") {
-		return a.Libc == "glibc"
-	}
-	if a.SizeMB != b.SizeMB {
-		return a.SizeMB < b.SizeMB
-	}
-	return a.Image < b.Image
 }
 
 // versionProblem explains a requested version that is unknown or out of support.
 func versionProblem(s model.Snapshot, r model.Request, f model.Family, asOf time.Time) string {
-	if r.Version == "" || len(s.Unsupported) > 0 {
+	if r.Version == "" || slices.ContainsFunc(s.Unsupported, func(u model.Unsupported) bool { return u.Family == r.Family }) {
 		return "" // it exists, but could not be checked
 	}
-	newest, lastEOL, over := defaultCycle(s, r.Family, asOf), "", false
+	advice := "No supported version was found to recommend instead."
+	if newest := defaultCycle(s, r.Family, asOf); newest != "" {
+		advice = "The recommended version is " + newest + "."
+	} else if slices.ContainsFunc(s.Images, func(i model.Image) bool { return i.Family == r.Family && i.Version == "" }) {
+		advice = "Docker's names for this image give no version, so leave version out."
+	}
+	lastEOL, over := "", false
 	for _, c := range f.Cycles {
 		if !inLine(r.Version, c.Name) {
 			continue
@@ -829,7 +896,7 @@ func versionProblem(s model.Snapshot, r model.Request, f model.Family, asOf time
 						fits = true
 					}
 				}
-				if i.Family == r.Family {
+				if i.Family == r.Family && i.Version != "" {
 					have = append(have, i.Version)
 				}
 			}
@@ -844,18 +911,22 @@ func versionProblem(s model.Snapshot, r model.Request, f model.Family, asOf time
 			if vague {
 				return fmt.Sprintf("Docker's names for the current %s %s images do not confirm that they hold %s. Ask for version %s to use them.", r.Family, c.Name, r.Version, c.Name)
 			}
-			slices.Sort(have)
-			return fmt.Sprintf("%s version %s is supported, but Docker publishes no image for it. Published versions: %s.", r.Family, r.Version, strings.Join(slices.Compact(have), ", "))
+			out := fmt.Sprintf("%s version %s is supported, but Docker publishes no image for it.", r.Family, r.Version)
+			if len(have) > 0 {
+				slices.Sort(have)
+				out += " Published versions: " + strings.Join(slices.Compact(have), ", ") + "."
+			}
+			return out
 		}
 		over, lastEOL = true, max(lastEOL, c.EOL)
 	}
 	if over && lastEOL == "" {
-		return fmt.Sprintf("%s version %s is out of support. The recommended version is %s.", r.Family, r.Version, newest)
+		return fmt.Sprintf("%s version %s is out of support. %s", r.Family, r.Version, advice)
 	}
 	if lastEOL == "" {
-		return fmt.Sprintf("%s version %s is not a known release line. The recommended version is %s.", r.Family, r.Version, newest)
+		return fmt.Sprintf("%s version %s is not a known release line. %s", r.Family, r.Version, advice)
 	}
-	return fmt.Sprintf("%s version %s is out of support since %s. The recommended version is %s.", r.Family, r.Version, lastEOL, newest)
+	return fmt.Sprintf("%s version %s is out of support since %s. %s", r.Family, r.Version, lastEOL, advice)
 }
 
 // variantProblem explains a variant that no image of the wanted version has.
@@ -905,30 +976,48 @@ func nothingLeft(res model.Result, r model.Request, want string) string {
 	return msg
 }
 
-// warnings needs every ranked image, like nextSteps. Only the first few are shown.
-func warnings(ranked []model.Scored, shown int, mixed bool, r model.Request) []string {
+// warnings covers the recommendations and the other images that are shown.
+func warnings(best, rest []model.Scored, mixed bool, r model.Request) []string {
 	var out []string
-	pick := ranked[0]
-	if mixed {
-		out = append(out, "The compared images use different Linux distributions, and not all of them list vulnerabilities that have no fix, so the totals are not directly comparable. The scores are: they leave those out, unless they are being used in attacks.")
-	}
-	if strings.Contains(pick.Libc, "musl") && r.Libc == "any" {
-		instead := "ask again with libc set to glibc"
-		if n := slices.IndexFunc(ranked, func(i model.Scored) bool { return i.Libc == "glibc" && !attacked(i) }); n > 0 {
-			instead = "use " + ranked[n].Pinned + ", which uses glibc"
+	// which names the recommendations that something is true for.
+	which := func(is func(model.Scored) bool) string {
+		var names []string
+		for _, i := range best {
+			if is(i) {
+				names = append(names, i.Image)
+			}
 		}
-		out = append(out, "The pick uses musl, not glibc. Some prebuilt packages do not support musl; if the build fails because of that, "+instead+".")
+		return strings.Join(names, " and ")
 	}
-	if !pick.HasShell && r.NeedsShell == "unknown" {
-		out = append(out, "The pick has no shell, so shell-based start scripts and debugging will not work.")
+	if names := which(alpine); names != "" {
+		out = append(out, "Alpine mostly does not list vulnerabilities that have no fix, so "+names+" can have more than are shown. Do not compare its total or its score with those of an image on another distribution.")
+	} else if mixed {
+		out = append(out, "The compared images use different Linux distributions, and not all of them list vulnerabilities that have no fix, so the totals are not directly comparable. The scores leave those out, unless they are being used in attacks.")
 	}
-	if pick.Supported == "" {
-		out = append(out, "No support end date is published for this image, so it scores 0 for support. Check the project's own support policy.")
+	if len(best) == 1 && musl(best[0]) && r.Libc == "any" {
+		out = append(out, best[0].Image+" uses musl, not glibc. Some prebuilt packages do not support musl; if the build fails because of that, ask again with libc set to glibc.")
 	}
-	if attacked(pick) {
-		out = append(out, "The pick contains a known-exploited vulnerability with no fix yet: "+strings.Join(pick.Vulns.KnownExploited, ", ")+".")
+	if names := which(func(i model.Scored) bool { return !i.HasShell }); names != "" && r.NeedsShell == "unknown" {
+		out = append(out, "There is no shell in "+names+", so shell-based start scripts and debugging will not work.")
 	}
-	for _, i := range ranked[1:shown] {
+	if names := which(func(i model.Scored) bool { return i.Supported == "" }); names != "" {
+		out = append(out, "No support end date is published for "+names+", so support scores 0. Check the project's own support policy.")
+	}
+	noLinuxDate := func(i model.Scored) bool {
+		return i.Supported != "" && i.OSSupported == "" && i.OS != "scratch"
+	}
+	if names := which(func(i model.Scored) bool { return noLinuxDate(i) && i.Breakdown.Support == 0 }); names != "" {
+		out = append(out, "No support end date is published for the Linux distribution in "+names+", so support scores 0. Check the distribution's support policy.")
+	}
+	if names := which(func(i model.Scored) bool { return noLinuxDate(i) && i.Breakdown.Support != 0 }); names != "" {
+		out = append(out, "No support end date is published for the Linux distribution on at least one processor type in "+names+", so support scores 0 for that build. Check the distribution's support policy.")
+	}
+	for _, i := range best {
+		if attacked(i) {
+			out = append(out, i.Image+" is recommended only because nothing better fits. It contains a known-exploited vulnerability with no fix yet: "+strings.Join(i.Vulns.KnownExploited, ", ")+".")
+		}
+	}
+	for _, i := range rest {
 		if attacked(i) {
 			out = append(out, i.Image+" was compared but is not a safe fallback. It contains a known-exploited vulnerability with no fix yet: "+strings.Join(i.Vulns.KnownExploited, ", ")+".")
 		}
@@ -937,25 +1026,59 @@ func warnings(ranked []model.Scored, shown int, mixed bool, r model.Request) []s
 }
 
 // nextSteps needs every ranked image, because the best fallback can be one that
-// MaxCandidates leaves out of the answer. Only the first few are shown.
-func nextSteps(ranked []model.Scored, shown int) []string {
+// MaxCandidates leaves out of the answer.
+func nextSteps(best []model.Scored, groups [][]model.Scored, shown []model.Scored) []string {
+	if len(best) == 1 {
+		return append([]string{
+			"Use this exact line in the Dockerfile: FROM " + best[0].Pinned,
+			"Build the application and run its tests on this image.",
+		}, fallback("If the build or tests fail because of the image, ", groups[0], shown, "image compared that fits")...)
+	}
 	out := []string{
-		"Use this exact line in the Dockerfile: FROM " + ranked[0].Pinned,
-		"Build the application and run its tests on this image.",
+		"Choose one of the two recommendations with how_to_choose, and use its pinned name in the FROM line of the Dockerfile.",
+		"Build the application and run its tests on that image.",
 	}
+	if attacked(best[0]) { // then so is the other one
+		out = append(out, "If the build or tests fail because of the image, ask the user what to do. "+noneSafe("image compared that fits"))
+	} else {
+		out = append(out, fmt.Sprintf("If the build or tests fail on %s because of the image, use %s instead.", best[1].Image, best[0].Image))
+		out = append(out, fallback("If they fail on "+best[0].Image+" because of the image, ", groups[0], shown, "glibc image compared")...)
+	}
+	return append(out, report(best[0], best[1]))
+}
+
+// report has the caller show both sides of the choice. Otherwise the user only
+// hears about the image that was chosen, and cannot see what the other one offers.
+func report(glibc, musl model.Scored) string {
+	counts := func(i model.Scored) string {
+		return fmt.Sprintf("%s has %s (%d with a fix, %d without)", i.Image, known(i.Vulns.Total), i.Vulns.Fixable, i.Vulns.Unfixed)
+	}
+	out := fmt.Sprintf("Tell the user which image you chose and why, and give the numbers for both: %s, and %s.", counts(glibc), counts(musl))
+	if alpine(musl) {
+		out += " Add that Alpine mostly does not list the ones without a fix, so its number can be too low."
+	}
+	return out
+}
+
+func noneSafe(others string) string {
+	return "Every other " + others + " contains a vulnerability that is being used in attacks and has no fix yet."
+}
+
+// fallback names the next image to try after the first of the ranked ones, which
+// others describes. There is none when nothing else was compared.
+func fallback(failed string, ranked, shown []model.Scored, others string) []string {
 	if len(ranked) == 1 {
-		return out
+		return nil
 	}
-	const failed = "If the build or tests fail because of the image, "
-	for n, i := range ranked[1:] {
+	for _, i := range ranked[1:] {
 		if attacked(i) {
 			continue
 		}
 		step := failed + "try the next one: " + i.Pinned
-		if n+1 >= shown {
+		if !isOneOf(i, shown) {
 			step += fmt.Sprintf(" (it scored %.1f, and max_candidates left it out of this answer)", i.Score)
 		}
-		return append(out, step)
+		return []string{step}
 	}
-	return append(out, failed+"ask the user what to do. Every other image compared that fits contains a vulnerability that is being used in attacks and has no fix yet.")
+	return []string{failed + "ask the user what to do. " + noneSafe(others)}
 }

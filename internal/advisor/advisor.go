@@ -13,6 +13,7 @@ import (
 
 	"github.com/varunkumar-dev/image-advisor/internal/cache"
 	"github.com/varunkumar-dev/image-advisor/internal/engine"
+	"github.com/varunkumar-dev/image-advisor/internal/epss"
 	"github.com/varunkumar-dev/image-advisor/internal/live"
 	"github.com/varunkumar-dev/image-advisor/internal/model"
 	"github.com/varunkumar-dev/image-advisor/internal/official"
@@ -34,6 +35,12 @@ type Source interface {
 	Digest(ctx context.Context, repo, tag string) (string, cache.Info, error)
 	Contents(ctx context.Context, repo, digest, arch string) (live.Contents, error)
 	Vulns(ctx context.Context, pkgs []model.Package) (found []model.Vuln, complete bool, info cache.Info, err error)
+}
+
+// EPSSSource is an optional extension of Source that provides shadow-mode FIRST
+// EPSS scores. Shadow data is attached after ranking so it never alters picks.
+type EPSSSource interface {
+	EPSS(ctx context.Context, cves []string) (map[string]epss.Score, cache.Info, error)
 }
 
 // Advisor answers requests.
@@ -71,7 +78,7 @@ func (e *evidence) add(source string, i cache.Info) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.used[source] = true
-	if e.oldest.IsZero() || i.At.Before(e.oldest) {
+	if !i.At.IsZero() && (e.oldest.IsZero() || i.At.Before(e.oldest)) {
 		e.oldest = i.At
 	}
 	if t, ok := e.stale[source]; i.Stale && (!ok || i.At.Before(t)) {
@@ -111,7 +118,12 @@ func (a *Advisor) Recommend(ctx context.Context, req model.Request) (model.Resul
 	if err != nil {
 		return res, err
 	}
-	if res.Pick == nil {
+	if r.ShadowEPSS && len(res.Recommendations) > 0 {
+		if note := a.attachEPSS(ctx, s, r, &res, ev, now); note != "" {
+			notes = append(notes, note)
+		}
+	}
+	if len(res.Recommendations) == 0 {
 		// Nothing fits so far, which is not the same as nothing fitting.
 		for _, i := range skipped {
 			res.Rejected = append(res.Rejected, model.Rejected{Image: i.Ref(), Filter: "cannot-check", Reason: "it was not looked at, because one request only compares so many images"})
@@ -292,29 +304,49 @@ func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Req
 	// free of a vulnerability that is being used in attacks. An image with one of
 	// those is only a last resort, so the search goes on until there is a better
 	// one, or until too many have been looked at.
+	//
+	// The answer can have an image for each C library, so when both are on offer
+	// the search is for one of each. A good image with one of them does not end
+	// the search for the other.
 	fits := func(i model.Image) bool { return engine.Fits(i, *s, r, asOf) }
 	good := func(i model.Image) bool { return fits(i) && !engine.Attacked(i, *s, r) }
-	found := slices.ContainsFunc(s.Images, good)
-	untried := make([][]model.Image, len(todo))
+	offers := func(libc string) bool {
+		return slices.ContainsFunc(todo, func(i model.Image) bool { return libcOf(i) == libc })
+	}
+	both := r.Libc == "any" && offers("glibc") && offers("musl")
+	// among reports whether one of the images that could stand in for img is so.
+	among := func(img model.Image, is func(model.Image) bool) bool {
+		libc := libcOf(img)
+		return slices.ContainsFunc(s.Images, func(i model.Image) bool { return (!both || libc == "" || libcOf(i) == libc) && is(i) })
+	}
+	type search struct {
+		usual model.Image
+		left  []model.Image // its other builds that were not tried
+	}
+	untried := make([]search, 0, len(todo))
 	for n, img := range todo {
 		ok := results[n].err == nil && results[n].problem == "" && fits(img)
-		if found && (ok || ctx.Err() != nil) {
+		if among(img, good) && (ok || ctx.Err() != nil) {
 			continue
 		}
-		untried[n] = engine.Alternatives(*s, img, r, asOf)
+		untried = append(untried, search{img, engine.Alternatives(*s, img, r, asOf)})
 	}
-	if !found {
+	for _, img := range skipped {
 		// These were left out above, so their other builds were not tried either.
-		for _, img := range skipped {
-			untried = append(untried, engine.Alternatives(*s, img, r, asOf))
+		if !among(img, good) {
+			untried = append(untried, search{img, engine.Alternatives(*s, img, r, asOf)})
 		}
 	}
 	looked := len(todo)
-	for first := true; ctx.Err() == nil && (first || !found); first = false {
+	for first := true; ctx.Err() == nil; first = false {
 		var others []model.Image
-		for n, u := range untried {
-			take := min(len(u), maxOthers, maxLookups-looked-len(others))
-			others, untried[n] = append(others, u[:take]...), u[take:]
+		for n := range untried {
+			u := &untried[n]
+			if !first && among(u.usual, good) {
+				continue
+			}
+			take := min(len(u.left), maxOthers, maxLookups-looked-len(others))
+			others, u.left = append(others, u.left[:take]...), u.left[take:]
 		}
 		if len(others) == 0 {
 			break
@@ -322,14 +354,17 @@ func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Req
 		s.Images = append(s.Images, others...)
 		settle(others, a.look(ctx, others, r.Arch, support, asOf, ev, looked, report))
 		looked += len(others)
-		found = slices.ContainsFunc(s.Images, good)
 	}
-	if left := slices.Concat(untried...); len(left) > 0 {
-		skipped = append(skipped, left...)
-		might := "might fit"
-		if !found && slices.ContainsFunc(s.Images, fits) {
+	var left []model.Image
+	might := "might fit"
+	for _, u := range untried {
+		left = append(left, u.left...)
+		if len(u.left) > 0 && !among(u.usual, good) && among(u.usual, fits) {
 			might = "might fit without a vulnerability that is being used in attacks"
 		}
+	}
+	if len(left) > 0 {
+		skipped = append(skipped, left...)
 		were := "builds on other distribution releases " + might + ", but were"
 		if len(left) == 1 {
 			were = "build on another distribution release " + might + ", but was"
@@ -340,6 +375,25 @@ func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Req
 		notes = append(notes, fmt.Sprintf("%d of %d images could not be looked up and were left out; see rejected.", failed, looked))
 	}
 	return notes, skipped
+}
+
+// libcOf is the C library that an image is recommended for: glibc, musl, or ""
+// when it has none or that is not known. Like the engine, it counts an image with
+// musl on only some processor types as musl. An image that could not be looked
+// inside goes by its name, or by that of its other builds when its own names no
+// distribution.
+func libcOf(i model.Image) string {
+	system := official.Distribution(i.Tag)
+	if system == "" && len(i.Alternatives) > 0 {
+		system = official.Distribution(i.Alternatives[0].Tag)
+	}
+	switch {
+	case strings.Contains(i.Libc, "musl"), i.Libc == "" && system == "alpine":
+		return "musl"
+	case i.Libc == "glibc", i.Libc == "" && system != "":
+		return "glibc"
+	}
+	return ""
 }
 
 // outcome says why an image cannot be recommended: it has a problem of its own,
@@ -448,14 +502,22 @@ func (a *Advisor) fill(ctx context.Context, img *model.Image, archs []string, su
 		ev.add("OSV", o.info)
 		c := o.contents
 		img.Platforms[n] = c.Platform
+		img.Platforms[n].PackageCount = c.PackageCount
+		img.Platforms[n].Packages = c.Packages
 		systems, versions, libcs = append(systems, c.OS), append(versions, c.OSVersion), append(libcs, c.Libc)
 		img.HasShell = img.HasShell && c.HasShell
 		line := official.Line(c.OSVersion, support[distributions[c.OS]])
-		eols = append(eols, line.EOL)
+		img.Platforms[n].OS = c.OS
+		img.Platforms[n].OSEOL = line.EOL
+		if c.OS != "scratch" {
+			eols = append(eols, line.EOL)
+		}
 		img.OSEnded = img.OSEnded || line.Over(asOf.Format("2006-01-02"))
 	}
 	img.OS, img.OSVersion, img.Libc = each(systems), each(versions), each(libcs)
-	img.OSEOL = slices.Min(eols) // an unknown date is empty, and stays
+	if len(eols) > 0 {
+		img.OSEOL = slices.Min(eols) // an unknown date is empty, and stays
+	}
 	return "", nil
 }
 
@@ -464,4 +526,154 @@ func (a *Advisor) fill(ctx context.Context, img *model.Image, archs []string, su
 func each(values []string) string {
 	slices.Sort(values)
 	return strings.Join(slices.Compact(values), " and ")
+}
+
+// attachEPSS enriches ranked images with shadow-mode FIRST EPSS summaries after
+// ranking has finished. Optional shadow telemetry is isolated from mandatory
+// freshness checks so EPSS failures or stale caches never block an answer.
+func (a *Advisor) attachEPSS(ctx context.Context, s model.Snapshot, r model.Request, res *model.Result, ev *evidence, now time.Time) string {
+	src, ok := a.Source.(EPSSSource)
+	if !ok {
+		return ""
+	}
+	byImage := map[string][]model.Vuln{}
+	for _, img := range s.Images {
+		var vs []model.Vuln
+		for _, p := range img.Platforms {
+			if slices.Contains(r.Arch, p.Arch) {
+				vs = append(vs, p.Vulns...)
+			}
+		}
+		byImage[img.Ref()] = vs
+	}
+	var cves []string
+	var shown []*model.Scored
+	for i := range res.Recommendations {
+		shown = append(shown, &res.Recommendations[i].Scored)
+	}
+	for i := range res.RunnersUp {
+		shown = append(shown, &res.RunnersUp[i])
+	}
+	for i := range res.OtherCompared {
+		shown = append(shown, &res.OtherCompared[i])
+	}
+	for _, sc := range shown {
+		for _, v := range byImage[sc.Image] {
+			if cve, ok := epss.CVE(v.ID); ok {
+				cves = append(cves, cve)
+			}
+		}
+	}
+	if len(cves) == 0 {
+		return ""
+	}
+	ectx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	scores, info, err := src.EPSS(ectx, cves)
+	var partial *epss.PartialError
+	if err != nil && !errors.As(err, &partial) {
+		if r.Offline || errors.Is(err, cache.ErrOffline) {
+			return "FIRST EPSS shadow data is unavailable offline; shadow EPSS data was omitted."
+		}
+		return "FIRST EPSS could not be reached; shadow EPSS data was omitted."
+	}
+	if !r.Offline && info.Stale && !info.At.IsZero() && now.Sub(info.At) > refuseAge {
+		return fmt.Sprintf("FIRST EPSS could not be reached and its saved data from %s is more than 7 days old; shadow EPSS data was omitted.", info.At.UTC().Format("2006-01-02 15:04 UTC"))
+	}
+	var notes []string
+	if !r.Offline && info.Stale && !info.At.IsZero() {
+		notes = append(notes, fmt.Sprintf("FIRST EPSS could not be reached, so saved shadow EPSS data from %s was used.", info.At.UTC().Format("2006-01-02 15:04 UTC")))
+	}
+	missingSet := map[string]bool{}
+	if partial != nil && partial.Missing > 0 {
+		for _, id := range partial.MissingIDs {
+			missingSet[strings.ToUpper(id)] = true
+		}
+		noun := "CVEs"
+		if partial.Missing == 1 {
+			noun = "CVE"
+		}
+		if r.Offline {
+			notes = append(notes, fmt.Sprintf("FIRST EPSS shadow data is incomplete offline: %d %s had no saved EPSS score.", partial.Missing, noun))
+		} else {
+			notes = append(notes, fmt.Sprintf("FIRST EPSS could not be reached for %d %s; shadow EPSS summaries use saved data for the rest.", partial.Missing, noun))
+		}
+	}
+	// Record FIRST EPSS as a used source and include its age in OldestData
+	// without putting optional shadow data into the mandatory staleness refusal set.
+	if !info.At.IsZero() {
+		ev.add("FIRST EPSS", cache.Info{At: info.At})
+	}
+	for _, sc := range shown {
+		sc.Vulns.EPSS = summarizeEPSS(byImage[sc.Image], scores, missingSet)
+	}
+	return strings.Join(notes, " ")
+}
+
+// summarizeEPSS returns nil for an image without CVEs, because EPSS says nothing
+// about it.
+func summarizeEPSS(vulns []model.Vuln, scores map[string]epss.Score, missing map[string]bool) *model.EPSSSummary {
+	type state struct{ fixable, unfixed bool }
+	seen := map[string]state{}
+	for _, v := range vulns {
+		cve, ok := epss.CVE(v.ID)
+		if !ok {
+			continue
+		}
+		st := seen[cve]
+		if v.Fixable {
+			st.fixable = true
+		} else {
+			st.unfixed = true
+		}
+		seen[cve] = st
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := &model.EPSSSummary{}
+	var minDate, maxDate string
+	for cve, st := range seen {
+		if missing[cve] {
+			out.Missing++
+			continue
+		}
+		s, ok := scores[cve]
+		if !ok {
+			continue
+		}
+		out.Scored++
+		if s.Date != "" {
+			if minDate == "" || s.Date < minDate {
+				minDate = s.Date
+			}
+			if s.Date > maxDate {
+				maxDate = s.Date
+			}
+		}
+		out.MaxScore = max(out.MaxScore, s.EPSS)
+		if s.EPSS >= epss.HighRiskThreshold {
+			out.HighRisk++
+		}
+		if st.fixable {
+			out.MaxFixable = max(out.MaxFixable, s.EPSS)
+			if s.EPSS >= epss.HighRiskThreshold {
+				out.HighRiskFixable++
+			}
+		}
+		if st.unfixed {
+			out.MaxUnfixed = max(out.MaxUnfixed, s.EPSS)
+			if s.EPSS >= epss.HighRiskThreshold {
+				out.HighRiskUnfixed++
+			}
+		}
+	}
+	if minDate != "" {
+		if minDate == maxDate {
+			out.Date = minDate
+		} else {
+			out.Date = minDate + ".." + maxDate
+		}
+	}
+	return out
 }

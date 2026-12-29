@@ -12,7 +12,7 @@ import (
 	"github.com/varunkumar-dev/image-advisor/internal/model"
 )
 
-const instructions = `Call recommend_image before writing or changing a FROM line in a Dockerfile, or an image in a compose file or Kubernetes manifest. Do not pick images from memory: tags, support dates and vulnerabilities change daily. Read the project first and pass what it needs. Then use the pinned image from the answer, build the application and run its tests. If they fail because of the image, try the image that next_steps names. Do not switch to another runner-up without checking its known_exploited list. If the answer has an update_notice, pass it on to the user, but do not update the program yourself.`
+const instructions = `Call recommend_image before writing or changing a FROM line in a Dockerfile, or an image in a compose file or Kubernetes manifest. Do not pick images from memory: tags, support dates and vulnerabilities change daily. Read the project first and pass what it needs. The answer has one or two recommendations, each pinned. With two, one has glibc (such as Debian) and one has musl (Alpine): follow how_to_choose, going by what the project installs, and tell the user which one you chose, why, and the vulnerability numbers of both. Then build the application and run its tests. If they fail because of the image, do what next_steps says. Do not switch to another runner-up without checking its known_exploited list. If the answer has an update_notice, update only if the user agrees.`
 
 // Input is the tool's arguments.
 type Input struct {
@@ -25,7 +25,7 @@ type Input struct {
 	OS            string   `json:"os,omitempty" jsonschema:"limit to one distribution, such as debian or alpine; default any"`
 	NeedsShell    string   `json:"needs_shell,omitempty" jsonschema:"yes if start scripts need a shell, no, or unknown (default)"`
 	Sources       []string `json:"sources,omitempty" jsonschema:"allowed publishers: official, verified, community; default official and verified"`
-	MaxCandidates int      `json:"max_candidates,omitempty" jsonschema:"how many ranked images to show, 1 to 10; default 5"`
+	MaxCandidates int      `json:"max_candidates,omitempty" jsonschema:"how many images to show, 1 to 10; default 5; recommendations are always shown"`
 	MaxSizeMB     float64  `json:"max_size_mb,omitempty" jsonschema:"largest compressed download in MB; default no limit"`
 	Priority      string   `json:"priority,omitempty" jsonschema:"security (default), balanced or size"`
 	Offline       bool     `json:"offline,omitempty" jsonschema:"use only what earlier requests saved, without the network"`
@@ -38,11 +38,11 @@ func New(a *advisor.Advisor, version string) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:  "recommend_image",
 		Title: "Recommend a container image",
-		Description: "Recommends one container image, pinned by digest, with two runners-up and the evidence: vulnerabilities, size, rebuild date and support end date. " +
+		Description: "Recommends the best container image with glibc (such as Debian) and the best one with Alpine, or a single one when there is no such choice. Each is pinned by digest and comes with the evidence: vulnerabilities, how many have a fix, size, rebuild date and support end date. " +
 			"Use it whenever a base image or service image is needed. Covers the current Docker Official Images, such as python, node, eclipse-temurin, golang, postgres, redis, nginx and ubuntu. " +
 			"Everything is looked up live, so a first answer can take several seconds.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &open},
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in Input) (*mcp.CallToolResult, model.Result, error) {
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in Input) (*mcp.CallToolResult, any, error) {
 		if token := req.Params.GetProgressToken(); token != nil {
 			ctx = advisor.WithProgress(ctx, func(done, total int) {
 				// Progress is only for show, so a failure to send it is ignored.
@@ -50,15 +50,35 @@ func New(a *advisor.Advisor, version string) *mcp.Server {
 					Message: fmt.Sprintf("Checked %d of %d images", done, total), Progress: float64(done), Total: float64(total)})
 			})
 		}
-		res, err := a.Recommend(ctx, model.Request(in))
+		res, err := a.Recommend(ctx, model.Request{
+			UseCase:       in.UseCase,
+			Family:        in.Family,
+			Version:       in.Version,
+			Variant:       in.Variant,
+			Arch:          in.Arch,
+			Libc:          in.Libc,
+			OS:            in.OS,
+			NeedsShell:    in.NeedsShell,
+			Sources:       in.Sources,
+			MaxCandidates: in.MaxCandidates,
+			MaxSizeMB:     in.MaxSizeMB,
+			Priority:      in.Priority,
+			Offline:       in.Offline,
+		})
 		if err != nil {
-			return nil, model.Result{}, err
+			return nil, nil, err
+		}
+		// In a trial, an agent that was only given the notice did not mention it.
+		if res.UpdateNotice != "" {
+			res.NextSteps = append(res.NextSteps, "In your reply, tell the user that a newer version of image-advisor is available, and ask whether to update it. Do what update_notice says only if they agree.")
 		}
 		b, err := json.Marshal(res)
 		if err != nil {
-			return nil, model.Result{}, err
+			return nil, nil, err
 		}
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}}, res, nil
+		// The answer is sent once, as text, which every agent can read. Some agents
+		// give the model both copies if it is sent as structured content too.
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}}, nil, nil
 	})
 	return s
 }

@@ -101,6 +101,31 @@ type offlineKey struct{}
 // Offline makes every Get in ctx use saved data of any age.
 func Offline(ctx context.Context) context.Context { return context.WithValue(ctx, offlineKey{}, true) }
 
+// IsOffline reports whether ctx forbids network fetches.
+func IsOffline(ctx context.Context) bool { return ctx.Value(offlineKey{}) != nil }
+
+// Peek returns saved data for key without fetching. fresh is true when the
+// saved data is younger than ttl.
+func (c *Cache) Peek(key string, ttl time.Duration) (data []byte, info Info, fresh, found bool) {
+	name := checksum([]byte("v2/" + key))
+	path := filepath.Join(c.dir, name[:2], name)
+	old, at, ok := read(path)
+	if !ok {
+		return nil, Info{}, false, false
+	}
+	if time.Since(at) < ttl {
+		return old, Info{At: at}, true, true
+	}
+	return old, Info{At: at, Stale: true}, false, true
+}
+
+// Put writes b for key with timestamp at.
+func (c *Cache) Put(key string, at time.Time, b []byte) error {
+	name := checksum([]byte("v2/" + key))
+	path := filepath.Join(c.dir, name[:2], name)
+	return write(path, at, b)
+}
+
 // Get returns saved data younger than ttl, or fetches it. When the fetch fails
 // it returns the older data, marked as stale. A fetch that has
 // started carries on after ctx ends, so that a slow one is ready for the next

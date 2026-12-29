@@ -27,10 +27,12 @@ The tests use stand-ins for the public sources, so they don't need those to be o
 | `internal/live` | Reads the public sources and the image registries |
 | `internal/official` | Reads Docker's list of images and the support dates |
 | `internal/osv` | Looks up vulnerabilities and works out severity and fixes |
+| `internal/epss` | Looks up how likely vulnerabilities are to be exploited, for `--epss`. It never affects the choice |
 | `internal/sbom` | Reads what is inside an image |
 | `internal/cache`, `internal/polite` | Save answers, and limit and repeat requests |
-| `internal/update` | Asks GitHub whether a newer release is available |
+| `internal/update` | Asks GitHub whether a newer release is available, and installs it for `image-advisor update` |
 | `internal/mcpserver` | Offers the tool to AI coding agents |
+| `internal/benchmark` | Compares the results with other scanners on fixed images. It isn't part of the program |
 
 ## Rules to keep
 

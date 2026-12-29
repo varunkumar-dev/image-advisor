@@ -80,12 +80,15 @@ func (i Image) Pinned() string { return i.Ref() + "@" + i.Digest }
 // Platform is an image for one processor type. Its digest is empty until its
 // contents have been looked up.
 type Platform struct {
-	Arch     string    `json:"arch"`
-	Digest   string    `json:"digest"`
-	SizeMB   float64   `json:"size_mb"` // compressed download, to the byte
-	Created  string    `json:"created"` // YYYY-MM-DD
-	Packages []Package `json:"packages"`
-	Vulns    []Vuln    `json:"vulns"`
+	Arch         string    `json:"arch"`
+	Digest       string    `json:"digest"`
+	SizeMB       float64   `json:"size_mb"` // compressed download, to the byte
+	Created      string    `json:"created"` // YYYY-MM-DD
+	OS           string    `json:"os,omitempty"`
+	OSEOL        string    `json:"os_eol,omitempty"`
+	PackageCount int       `json:"package_count,omitempty"`
+	Packages     []Package `json:"packages"`
+	Vulns        []Vuln    `json:"vulns"`
 }
 
 // Package is an installed package, named as OSV names it.
@@ -122,25 +125,35 @@ type Request struct {
 	MaxSizeMB     float64  `json:"max_size_mb,omitempty"`
 	Priority      string   `json:"priority,omitempty"`
 	Offline       bool     `json:"offline,omitempty"`
+	ShadowEPSS    bool     `json:"shadow_epss,omitempty"`
 }
 
 // Result is the answer to a Request.
 type Result struct {
-	UseCase       string     `json:"use_case"`
-	Arch          []string   `json:"arch"`              // processor types that were checked
-	Summary       string     `json:"summary,omitempty"` // the pick's vulnerabilities in words
-	Why           string     `json:"why,omitempty"`     // why the pick won
-	Tiebreaker    string     `json:"-"`                 // set when scores were too close to decide; Why repeats it
-	Pick          *Scored    `json:"pick,omitempty"`
-	RunnersUp     []Scored   `json:"runners_up"`
-	OtherCompared []Scored   `json:"other_compared"`
-	Rejected      []Rejected `json:"rejected"`
-	OtherVariants []string   `json:"other_variants"`
-	Message       string     `json:"message,omitempty"`
-	Freshness     Freshness  `json:"freshness"`
-	Warnings      []string   `json:"warnings"`
-	NextSteps     []string   `json:"next_steps"`
-	UpdateNotice  string     `json:"update_notice,omitempty"` // set when a newer release of this program is available
+	UseCase string   `json:"use_case"`
+	Arch    []string `json:"arch"` // processor types that were checked
+	// HowToChoose is set when there are two recommendations.
+	HowToChoose string `json:"how_to_choose,omitempty"`
+	// Recommendations has the best image with glibc and the best one with musl,
+	// in that order, when both are on offer. Otherwise, or when an image without a
+	// C library is ahead of both, it has the best image. It is empty when none fits.
+	Recommendations []Recommendation `json:"recommendations"`
+	RunnersUp       []Scored         `json:"runners_up"`
+	OtherCompared   []Scored         `json:"other_compared"`
+	Rejected        []Rejected       `json:"rejected"`
+	OtherVariants   []string         `json:"other_variants"`
+	Message         string           `json:"message,omitempty"`
+	Freshness       Freshness        `json:"freshness"`
+	Warnings        []string         `json:"warnings"`
+	NextSteps       []string         `json:"next_steps"`
+	UpdateNotice    string           `json:"update_notice,omitempty"` // set when a newer release of this program is available
+}
+
+// Recommendation is an image to use, with the reasons in words.
+type Recommendation struct {
+	Scored
+	Summary string `json:"summary"` // its vulnerabilities
+	Why     string `json:"why"`     // why it is ahead of the images it was ranked with
 }
 
 // Scored is an image that passed every filter.
@@ -148,7 +161,7 @@ type Scored struct {
 	Image  string `json:"image"`
 	Pinned string `json:"pinned"`
 	// DigestByArch names the builds that were checked. Pinned covers every
-	// processor type. Only the pick has it, to keep the answer short.
+	// processor type. Only recommendations have it, to keep the answer short.
 	DigestByArch map[string]string `json:"digest_by_arch,omitempty"`
 	Version      string            `json:"version,omitempty"`
 	Variant      string            `json:"variant"`
@@ -173,6 +186,7 @@ type Scored struct {
 // Breakdown shows the points for each category.
 type Breakdown struct {
 	Security float64 `json:"security"`
+	Packages float64 `json:"package_count"`
 	Rebuild  float64 `json:"rebuild_age"`
 	Support  float64 `json:"support_left"`
 	Trust    float64 `json:"publisher_trust"`
@@ -183,22 +197,23 @@ type Breakdown struct {
 type VulnCount struct {
 	Total           int `json:"total"`
 	Fixable         int `json:"fixable"`
+	Unfixed         int `json:"unfixed"`
 	FixableCritHigh int `json:"fixable_critical_high"`
 	UnfixedCritHigh int `json:"unfixed_critical_high"`
 }
 
-// Add counts one more.
-func (c *VulnCount) Add(v Vuln) {
-	c.Total++
-	switch {
-	case v.Fixable && v.Severe():
-		c.Fixable++
-		c.FixableCritHigh++
-	case v.Fixable:
-		c.Fixable++
-	case v.Severe():
-		c.UnfixedCritHigh++
-	}
+// EPSSSummary is shadow-mode exploit-prediction telemetry from FIRST EPSS.
+// It is recorded for evaluation and never alters scores or rankings.
+type EPSSSummary struct {
+	Scored          int     `json:"scored"`
+	Missing         int     `json:"missing,omitempty"`
+	MaxScore        float64 `json:"max_score"`
+	MaxFixable      float64 `json:"max_fixable,omitempty"`
+	MaxUnfixed      float64 `json:"max_unfixed,omitempty"`
+	HighRisk        int     `json:"high_risk"`
+	HighRiskFixable int     `json:"high_risk_fixable,omitempty"`
+	HighRiskUnfixed int     `json:"high_risk_unfixed,omitempty"`
+	Date            string  `json:"date,omitempty"`
 }
 
 // VulnSummary covers every requested processor type. One that is in several of
@@ -208,8 +223,9 @@ type VulnSummary struct {
 	VulnCount
 	// PartlyFixable is how many of the fixable ones have no fix for some of the
 	// packages or processor types they affect.
-	PartlyFixable  int      `json:"partly_fixable,omitempty"`
-	KnownExploited []string `json:"known_exploited"`
+	PartlyFixable  int          `json:"partly_fixable,omitempty"`
+	KnownExploited []string     `json:"known_exploited"`
+	EPSS           *EPSSSummary `json:"epss,omitempty"`
 	// ByArch is left out when there is only one processor type.
 	ByArch map[string]VulnCount `json:"by_arch,omitempty"`
 }

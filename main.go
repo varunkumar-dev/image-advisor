@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -47,9 +48,10 @@ const usage = `image-advisor recommends a container image from live vulnerabilit
 Usage:
   image-advisor recommend --family python [options]   recommend an image
   image-advisor mcp                                    run as an MCP server
+  image-advisor update                                 replace this program with the newest release
   image-advisor version
 
-recommend exits with 0 when it recommends an image, 2 when no image fits the
+recommend exits with 0 when it recommends one or two images, 2 when no image fits the
 request, 3 when one might but could not be checked, and 1 for any other problem.
 
 Run a command with -h to see its options.
@@ -83,7 +85,7 @@ const (
 func (n noPick) Error() string { return "no image was recommended" }
 
 func outcome(r model.Result) error {
-	if r.Pick != nil {
+	if len(r.Recommendations) > 0 {
 		return nil
 	}
 	if slices.ContainsFunc(r.Rejected, func(x model.Rejected) bool { return x.Filter == "cannot-check" }) {
@@ -102,6 +104,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return recommend(ctx, args[1:], out)
 	case "mcp":
 		return serve(ctx, args[1:])
+	case "update":
+		return install(ctx, args[1:], out)
 	case "version", "--version":
 		fmt.Fprintln(out, version)
 		return nil
@@ -117,7 +121,13 @@ const (
 	// longer carries on, so the next request finds it ready.
 	mcpTimeout = 50 * time.Second
 	cliTimeout = 5 * time.Minute
+	// A release is about 30 MB, so this is enough for a slow connection.
+	updateTimeout = 15 * time.Minute
 )
+
+func client(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: &polite.Transport{Base: http.DefaultTransport, Pause: 300 * time.Millisecond}}
+}
 
 func newAdvisor(timeout time.Duration) *advisor.Advisor {
 	dir := os.Getenv("IMAGE_ADVISOR_CACHE")
@@ -128,9 +138,10 @@ func newAdvisor(timeout time.Duration) *advisor.Advisor {
 		}
 		dir = filepath.Join(base, "image-advisor")
 	}
-	web := &http.Client{Timeout: 30 * time.Second, Transport: &polite.Transport{Base: http.DefaultTransport, Pause: 300 * time.Millisecond}}
+	web := client(30 * time.Second)
 	saved := cache.New(dir)
-	updates := &update.Checker{HTTP: web, Cache: saved, URL: update.LatestURL, Version: version}
+	program, _ := os.Executable() // without it, the notice only has the program's name
+	updates := &update.Checker{HTTP: web, Cache: saved, URL: update.LatestURL, Version: version, Program: program}
 	return &advisor.Advisor{Source: live.New(web, saved), Now: time.Now, Timeout: timeout, UpdateNotice: updates.Notice}
 }
 
@@ -156,10 +167,11 @@ func recommend(ctx context.Context, args []string, out io.Writer) error {
 	f.StringVar(&r.OS, "os", "any", "distribution, such as debian")
 	f.StringVar(&r.NeedsShell, "needs-shell", "unknown", "yes, no or unknown")
 	sources := f.String("sources", "official,verified", "allowed publishers, separated by commas")
-	f.IntVar(&r.MaxCandidates, "max-candidates", 5, "ranked images to show, 1 to 10")
+	f.IntVar(&r.MaxCandidates, "max-candidates", 5, "images to show, 1 to 10; recommendations are always shown")
 	f.Float64Var(&r.MaxSizeMB, "max-size-mb", 0, "largest compressed download (0 = no limit)")
 	f.StringVar(&r.Priority, "priority", "security", "security, balanced or size")
 	f.BoolVar(&r.Offline, "offline", false, "use only what earlier requests saved")
+	f.BoolVar(&r.ShadowEPSS, "epss", false, "include shadow-mode FIRST EPSS scores (does not affect ranking)")
 	asJSON := f.Bool("json", false, "print the full answer as JSON")
 	if err := parse(f, args); err != nil {
 		return err
@@ -182,15 +194,29 @@ func recommend(ctx context.Context, args []string, out io.Writer) error {
 }
 
 func printText(w io.Writer, r model.Result) {
-	if r.Pick == nil {
+	if len(r.Recommendations) == 0 {
 		fmt.Fprintln(w, r.Message)
 	} else {
-		fmt.Fprintf(w, "FROM %s\n\n%s\n%s\n", r.Pick.Pinned, r.Why, r.Summary)
+		var all []model.Scored
+		for n, p := range r.Recommendations {
+			if n > 0 {
+				fmt.Fprintln(w)
+			}
+			fmt.Fprintf(w, "FROM %s\n\n%s\n%s\n", p.Pinned, p.Why, p.Summary)
+			// Only recommendations get this line, to keep the text short. The
+			// JSON answer has it for every image that has CVEs.
+			if p.Vulns.EPSS != nil {
+				printEPSS(w, *p.Vulns.EPSS)
+			}
+			all = append(all, p.Scored)
+		}
+		if r.HowToChoose != "" {
+			fmt.Fprintf(w, "\nHow to choose: %s\n\n", r.HowToChoose)
+		}
 		fmt.Fprintf(w, "Checked for %s. The digest can cover other processor types, which were not checked.\n\n", strings.Join(r.Arch, " and "))
-		fmt.Fprintf(w, "%-34s %6s %9s %7s %8s %11s  %-15s  %s\n", "IMAGE", "SCORE", "SIZE MB", "VULNS", "FIXABLE", "REBUILT", "SUPPORTED UNTIL", "LINUX UNTIL")
-		all := append([]model.Scored{*r.Pick}, r.RunnersUp...)
-		for _, s := range append(all, r.OtherCompared...) {
-			fmt.Fprintf(w, "%-34s %6.1f %9.1f %7d %8d %11s  %-15s  %s\n", s.Image, s.Score, s.SizeMB, s.Vulns.Total, s.Vulns.Fixable, orUnknown(s.Rebuilt), orUnknown(s.Supported), orUnknown(s.OSSupported))
+		fmt.Fprintf(w, "%-34s %6s %9s %7s %8s %7s %11s  %-15s  %s\n", "IMAGE", "SCORE", "SIZE MB", "VULNS", "FIXABLE", "NO FIX", "REBUILT", "SUPPORTED UNTIL", "LINUX UNTIL")
+		for _, s := range slices.Concat(all, r.RunnersUp, r.OtherCompared) {
+			fmt.Fprintf(w, "%-34s %6.1f %9.1f %7d %8d %7d %11s  %-15s  %s\n", s.Image, s.Score, s.SizeMB, s.Vulns.Total, s.Vulns.Fixable, s.Vulns.Unfixed, orUnknown(s.Rebuilt), orUnknown(s.Supported), orUnknown(s.OSSupported))
 		}
 	}
 	for _, x := range r.Rejected {
@@ -202,7 +228,7 @@ func printText(w io.Writer, r model.Result) {
 	for _, x := range r.Warnings {
 		fmt.Fprintf(w, "Warning: %s\n", x)
 	}
-	if len(r.NextSteps) > 1 { // the first one repeats the FROM line
+	if len(r.NextSteps) > 1 { // the first one repeats what is at the top
 		fmt.Fprintf(w, "Next: %s\n", strings.Join(r.NextSteps[1:], " "))
 	}
 	fmt.Fprintf(w, "\nChecked %s. Oldest data used: %s.\n", r.Freshness.CheckedAt, r.Freshness.OldestData)
@@ -211,11 +237,36 @@ func printText(w io.Writer, r model.Result) {
 	}
 }
 
+func printEPSS(w io.Writer, e model.EPSSSummary) {
+	date := ""
+	if e.Date != "" {
+		date = " (" + e.Date + ")"
+	}
+	missing := ""
+	if e.Missing > 0 {
+		missing = fmt.Sprintf(", %d unavailable", e.Missing)
+	}
+	fmt.Fprintf(w, "Shadow EPSS%s: %d scored%s, max %.1f%% (fixable %.1f%%, unfixed %.1f%%), %d high-risk (>=10%%). Does not affect score.\n",
+		date, e.Scored, missing, e.MaxScore*100, e.MaxFixable*100, e.MaxUnfixed*100, e.HighRisk)
+}
+
 func orUnknown(s string) string {
 	if s == "" {
 		return "unknown"
 	}
 	return s
+}
+
+func install(ctx context.Context, args []string, out io.Writer) error {
+	if err := parse(flag.NewFlagSet("update", flag.ContinueOnError), args); err != nil {
+		return err
+	}
+	program, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	i := &update.Installer{HTTP: client(updateTimeout), URL: update.LatestURL, Files: update.FilesURL, Version: version, Program: program, OS: runtime.GOOS, Arch: runtime.GOARCH}
+	return i.Run(ctx, out)
 }
 
 func serve(ctx context.Context, args []string) error {

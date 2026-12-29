@@ -9,7 +9,7 @@
   "license": "Apache-2.0",
   "compatibility": { "platforms": ["darwin", "linux", "win32"] },
   "tools": [
-    { "name": "recommend_image", "description": "Recommends one Docker image, pinned by digest, with the evidence." }
+    { "name": "recommend_image", "description": "Recommends the best container image with glibc (such as Debian) and the best one with Alpine, or a single one when there is no such choice. Each is pinned by digest and comes with the evidence." }
   ],
   "server": {
     "type": "binary",

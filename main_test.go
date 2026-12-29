@@ -19,6 +19,7 @@ import (
 
 	"github.com/varunkumar-dev/image-advisor/internal/advisor"
 	"github.com/varunkumar-dev/image-advisor/internal/cache"
+	"github.com/varunkumar-dev/image-advisor/internal/epss"
 	"github.com/varunkumar-dev/image-advisor/internal/livetest"
 	"github.com/varunkumar-dev/image-advisor/internal/model"
 	"github.com/varunkumar-dev/image-advisor/internal/update"
@@ -51,8 +52,8 @@ func TestCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	var r model.Result
-	if err := json.Unmarshal([]byte(out), &r); err != nil || !strings.HasPrefix(r.Pick.Pinned, "python:3.13-alpine@sha256:") {
-		t.Fatalf("%v %+v", err, r.Pick)
+	if err := json.Unmarshal([]byte(out), &r); err != nil || len(r.Recommendations) != 2 || !strings.HasPrefix(r.Recommendations[1].Pinned, "python:3.13-alpine@sha256:") {
+		t.Fatalf("%v %+v", err, r.Recommendations)
 	}
 	// Finish line: the same input and data give identical output.
 	timed := regexp.MustCompile(`"checked_at": "[^"]*"|Checked \S+`)
@@ -88,6 +89,47 @@ func TestTextAnswer(t *testing.T) {
 	}
 }
 
+func TestTextAnswerWithTwoRecommendations(t *testing.T) {
+	seed(t)
+	out, err := cli(t, "recommend", "--family", "python", "--offline")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const image = `FROM python:3\.13-%[1]s@sha256:[0-9a-f]{64}\n\npython:3\.13-%[1]s .+\.\n.*python:3\.13-%[1]s \(amd64\).*\.\n`
+	if !regexp.MustCompile(`^` + fmt.Sprintf(image, "slim") + `\n` + fmt.Sprintf(image, "alpine") + `\nHow to choose: Use python:3\.13-alpine if .+\.\n\nChecked for amd64\. .+\.\n\nIMAGE .+ FIXABLE  NO FIX `).MatchString(out) {
+		t.Errorf("unexpected layout:\n%s", out)
+	}
+	if !strings.Contains(out, "\nNext: Build the application and run its tests on that image. If the build or tests fail on python:3.13-alpine because of the image, use python:3.13-slim instead. Tell the user which image you chose and why, ") {
+		t.Errorf("no next steps:\n%s", out)
+	}
+}
+
+// An image without CVEs has nothing to say about EPSS, so it gets no line.
+func TestEPSSIsOnlyShownForImagesWithCVEs(t *testing.T) {
+	seed(t)
+	args := []string{"recommend", "--family", "python", "--offline", "--epss"}
+	out, err := cli(t, args...)
+	if err != nil || strings.Contains(out, "Shadow EPSS") || !strings.Contains(out, "Warning: FIRST EPSS shadow data is unavailable offline") {
+		t.Errorf("nothing saved: %v\n%s", err, out)
+	}
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"status":"OK","data":[{"cve":"CVE-2026-1000","epss":"0.42","percentile":"0.97","date":"2026-12-27"}]}`)
+	}))
+	defer first.Close()
+	c := epss.Client{HTTP: first.Client(), Base: first.URL, Cache: cache.New(os.Getenv("IMAGE_ADVISOR_CACHE"))}
+	if _, _, err := c.Scores(context.Background(), []string{"CVE-2026-1000"}); err != nil { // saves the score
+		t.Fatal(err)
+	}
+	// python:3.13-slim has one CVE and python:3.13-alpine has none.
+	out, err = cli(t, args...)
+	if err != nil || strings.Count(out, "Shadow EPSS") != 1 || !strings.Contains(out, "Shadow EPSS (2026-12-27): 1 scored, max 42.0%") {
+		t.Errorf("text: %v\n%s", err, out)
+	}
+	if out, err = cli(t, append(args, "--json")...); err != nil || strings.Count(out, `"epss": {`) != 1 {
+		t.Errorf("JSON: %v\n%s", err, out)
+	}
+}
+
 func TestCLIErrors(t *testing.T) {
 	seed(t)
 	for _, args := range [][]string{{"nope"}, {"recommend", "--offline"}, {"recommend", "--family", "cobol", "--offline"}, {"recommend", "--family", "python", "extra"}, {"scan"}} {
@@ -114,7 +156,7 @@ func TestRealProgram(t *testing.T) {
 		c := exec.Command(bin, append([]string{"recommend", "--family=python", "--offline", "--json"}, strings.Fields(args)...)...)
 		out, _ := c.Output()
 		var r model.Result
-		if got := c.ProcessState.ExitCode(); got != want || want != 1 && (json.Unmarshal(out, &r) != nil || (r.Pick != nil) != (want == 0)) {
+		if got := c.ProcessState.ExitCode(); got != want || want != 1 && (json.Unmarshal(out, &r) != nil || (len(r.Recommendations) > 0) != (want == 0)) {
 			t.Errorf("%q: exit code %d, want %d\n%s", args, got, want, out)
 		}
 	}
@@ -129,7 +171,7 @@ func TestRealProgram(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	if !strings.Contains(s.InitializeResult().Instructions, "recommend_image") {
+	if got := s.InitializeResult().Instructions; !strings.Contains(got, "recommend_image") || !strings.Contains(got, "vulnerability numbers of both") {
 		t.Error("the server gives no instructions")
 	}
 	tools, err := s.ListTools(ctx, nil)
@@ -158,16 +200,12 @@ func TestRealProgram(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Error("no progress was reported")
 	}
-	b, _ := json.Marshal(res.StructuredContent)
 	var r model.Result
-	if err := json.Unmarshal(b, &r); err != nil {
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &r); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(r.Pick.Pinned, "python:3.13-slim@sha256:") || r.UseCase != "FastAPI service" {
-		t.Fatalf("pick %+v", r.Pick)
-	}
-	if text := res.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, r.Pick.Pinned) {
-		t.Fatal("text answer has no pinned image")
+	if !strings.HasPrefix(r.Recommendations[0].Pinned, "python:3.13-slim@sha256:") || r.UseCase != "FastAPI service" {
+		t.Fatalf("pick %+v", r.Recommendations[0])
 	}
 	bad := call(map[string]any{"use_case": "x", "offline": true})
 	if !bad.IsError || !strings.Contains(bad.Content[0].(*mcp.TextContent).Text, "python") {
@@ -191,13 +229,27 @@ func TestExitCodes(t *testing.T) {
 	}
 }
 
+// The version of a test program is not that of a release, so this asks nobody.
+func TestUpdateNeedsARelease(t *testing.T) {
+	if out, err := cli(t, "update"); err == nil || !strings.Contains(err.Error(), "only a release can update itself") || out != "" {
+		t.Errorf("%q, %v", out, err)
+	}
+	if _, err := cli(t, "update", "now"); err == nil || !strings.Contains(err.Error(), `unexpected argument "now"`) {
+		t.Error(err)
+	}
+}
+
 func TestUpdateNotice(t *testing.T) {
 	seed(t)
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"tag_name":"v0.2.0"}`)
 	}))
 	defer github.Close()
-	u := update.Checker{HTTP: github.Client(), Cache: cache.New(os.Getenv("IMAGE_ADVISOR_CACHE")), URL: github.URL, Version: "0.1.0"}
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := update.Checker{HTTP: github.Client(), Cache: cache.New(os.Getenv("IMAGE_ADVISOR_CACHE")), URL: github.URL, Version: "0.1.0", Program: program}
 	want := u.Notice(context.Background()) // saves the answer for the offline requests below
 	if want == "" {
 		t.Fatal("no notice")
