@@ -1,4 +1,4 @@
-<img src="https://raw.githubusercontent.com/varunkumar-dev/image-advisor/main/docs/images/social-preview.png" alt="image-advisor: choose a Docker base image" width="838">
+<img src="https://raw.githubusercontent.com/varunkumar-dev/image-advisor/main/docs/images/icon.png" alt="" width="96">
 
 # image-advisor
 
