@@ -48,20 +48,43 @@ It's an early version. It covers the current [Docker Official Images](https://hu
 
 ## Install
 
-You don't need Go or anything else installed. There are three steps: download, check and unpack.
+You don't need Go or anything else installed.
 
-**1. Download** the file for your computer from the [latest release](https://github.com/varunkumar-dev/image-advisor/releases/latest):
+**1. Get the program.** Copy the command for your computer into a terminal. It puts the latest release in `~/.local/bin`.
 
-| Computer | File |
-| --- | --- |
-| Mac with Apple silicon | `image-advisor_darwin_arm64.tar.gz` |
-| Mac with an Intel processor | `image-advisor_darwin_amd64.tar.gz` |
-| Linux | `image-advisor_linux_amd64.tar.gz` or `image-advisor_linux_arm64.tar.gz` |
-| Windows | `image-advisor_windows_amd64.zip` or `image-advisor_windows_arm64.zip` |
+On a Mac with Apple silicon (for an Intel processor, change `arm64` to `amd64`):
 
-The examples below use the file for a Mac with Apple silicon. Change the name to match yours.
+```bash
+mkdir -p ~/.local/bin && curl -fL https://github.com/varunkumar-dev/image-advisor/releases/latest/download/image-advisor_darwin_arm64.tar.gz | tar -xz -C ~/.local/bin image-advisor
+```
 
-**2. Check it** before you open it. These commands print the file's SHA-256. On a Mac:
+On Linux (for an ARM processor, change `amd64` to `arm64`):
+
+```bash
+mkdir -p ~/.local/bin && curl -fL https://github.com/varunkumar-dev/image-advisor/releases/latest/download/image-advisor_linux_amd64.tar.gz | tar -xz -C ~/.local/bin image-advisor
+```
+
+On Windows, download the zip file for [Intel and AMD](https://github.com/varunkumar-dev/image-advisor/releases/latest/download/image-advisor_windows_amd64.zip) or [ARM](https://github.com/varunkumar-dev/image-advisor/releases/latest/download/image-advisor_windows_arm64.zip), unzip it and put `image-advisor.exe` in any folder you like. Use its full path in place of `~/.local/bin/image-advisor` below. The program isn't signed yet, so Windows may warn you or refuse to run it.
+
+**2. See if it runs.** This should print the version:
+
+```bash
+~/.local/bin/image-advisor version
+```
+
+**3. Add it to your AI coding agent.** For Claude Code:
+
+```bash
+claude mcp add --scope user image-advisor -- ~/.local/bin/image-advisor mcp
+```
+
+For others, see [Use it from an AI coding agent](#use-it-from-an-ai-coding-agent). You can also use it [from the command line](#use-it-from-the-command-line), without an agent.
+
+We run the Linux program for `amd64` before each release. The others are built and checked the same way, but not run. The [release page](https://github.com/varunkumar-dev/image-advisor/releases/latest) also has `image-advisor.mcpb`, which holds the programs for every system in one file, for apps that install MCP bundles, such as Claude Desktop. The program is about 85 MB unpacked, because the tool that reads image contents is built in. The licences of the code it contains are in `THIRD_PARTY_LICENSES.txt`, next to it in the download.
+
+### Check the download first
+
+The commands above unpack the file without comparing it with its published checksum. To do that, download the file for your computer and `checksums.txt` from the [latest release](https://github.com/varunkumar-dev/image-advisor/releases/latest) in your browser. Then print the file's SHA-256, with the name of your file. On a Mac:
 
 ```bash
 shasum -a 256 ~/Downloads/image-advisor_darwin_arm64.tar.gz
@@ -79,33 +102,19 @@ On Windows, in PowerShell:
 Get-FileHash -Algorithm SHA256 $HOME\Downloads\image-advisor_windows_amd64.zip
 ```
 
-Compare it with the line for your file in `checksums.txt` on the release page. Capital letters don't matter. **If it's different, stop and delete the file.** If it's the same, you have the file that is on the release page. The check can't tell you who put it there.
+Compare it with the line for your file in `checksums.txt`. Capital letters don't matter. **If it's different, stop and delete the file.** If it's the same, you have the file that is on the release page. The check can't tell you who put it there.
 
-**3. Unpack it.** On a Mac or Linux, put it in a folder for programs:
-
-```bash
-mkdir -p ~/.local/bin
-```
+Then unpack it. On a Mac or Linux:
 
 ```bash
-tar -xzf ~/Downloads/image-advisor_darwin_arm64.tar.gz -C ~/.local/bin image-advisor
+mkdir -p ~/.local/bin && tar -xzf ~/Downloads/image-advisor_darwin_arm64.tar.gz -C ~/.local/bin image-advisor
 ```
 
-On Windows, unzip the file and put `image-advisor.exe` in any folder you like.
-
-The Mac and Windows programs aren't signed yet, so your computer may warn you or refuse to run them. On a Mac, this allows it:
+The Mac program isn't signed yet, so a Mac may refuse to run one that came from a browser. This allows it:
 
 ```bash
 xattr -d com.apple.quarantine ~/.local/bin/image-advisor
 ```
-
-Then see if it runs. It should print the version you downloaded:
-
-```bash
-~/.local/bin/image-advisor version
-```
-
-We run the Linux program for `amd64` before each release. The others are built and checked the same way, but not run. The release page also has `image-advisor.mcpb`, which holds the programs for every system in one file, for apps that install MCP bundles, such as Claude Desktop. The program is about 85 MB unpacked, because the tool that reads image contents is built in. The licences of the code it contains are in `THIRD_PARTY_LICENSES.txt`, next to it in the download.
 
 ### Build it yourself
 
@@ -176,7 +185,7 @@ A typical answer is another 2,500 to 4,400 characters. The one for `python` took
 image-advisor recommend --family postgres
 ```
 
-If your terminal can't find it, add the folder you put it in to your `PATH`.
+If your terminal can't find it, type `~/.local/bin/image-advisor` instead, or add `~/.local/bin` to your `PATH`.
 
 Only `--family` is required. AI coding agents have the same options, written with underscores (`max_size_mb`). There, `use_case` is the required one, and leaving out `family` returns the list of names.
 
