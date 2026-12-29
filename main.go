@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -47,6 +48,7 @@ const usage = `image-advisor recommends a container image from live vulnerabilit
 Usage:
   image-advisor recommend --family python [options]   recommend an image
   image-advisor mcp                                    run as an MCP server
+  image-advisor update                                 replace this program with the newest release
   image-advisor version
 
 recommend exits with 0 when it recommends one or two images, 2 when no image fits the
@@ -102,6 +104,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return recommend(ctx, args[1:], out)
 	case "mcp":
 		return serve(ctx, args[1:])
+	case "update":
+		return install(ctx, args[1:], out)
 	case "version", "--version":
 		fmt.Fprintln(out, version)
 		return nil
@@ -117,7 +121,13 @@ const (
 	// longer carries on, so the next request finds it ready.
 	mcpTimeout = 50 * time.Second
 	cliTimeout = 5 * time.Minute
+	// A release is about 30 MB, so this is enough for a slow connection.
+	updateTimeout = 15 * time.Minute
 )
+
+func client(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: &polite.Transport{Base: http.DefaultTransport, Pause: 300 * time.Millisecond}}
+}
 
 func newAdvisor(timeout time.Duration) *advisor.Advisor {
 	dir := os.Getenv("IMAGE_ADVISOR_CACHE")
@@ -128,9 +138,10 @@ func newAdvisor(timeout time.Duration) *advisor.Advisor {
 		}
 		dir = filepath.Join(base, "image-advisor")
 	}
-	web := &http.Client{Timeout: 30 * time.Second, Transport: &polite.Transport{Base: http.DefaultTransport, Pause: 300 * time.Millisecond}}
+	web := client(30 * time.Second)
 	saved := cache.New(dir)
-	updates := &update.Checker{HTTP: web, Cache: saved, URL: update.LatestURL, Version: version}
+	program, _ := os.Executable() // without it, the notice only has the program's name
+	updates := &update.Checker{HTTP: web, Cache: saved, URL: update.LatestURL, Version: version, Program: program}
 	return &advisor.Advisor{Source: live.New(web, saved), Now: time.Now, Timeout: timeout, UpdateNotice: updates.Notice}
 }
 
@@ -244,6 +255,18 @@ func orUnknown(s string) string {
 		return "unknown"
 	}
 	return s
+}
+
+func install(ctx context.Context, args []string, out io.Writer) error {
+	if err := parse(flag.NewFlagSet("update", flag.ContinueOnError), args); err != nil {
+		return err
+	}
+	program, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	i := &update.Installer{HTTP: client(updateTimeout), URL: update.LatestURL, Files: update.FilesURL, Version: version, Program: program, OS: runtime.GOOS, Arch: runtime.GOARCH}
+	return i.Run(ctx, out)
 }
 
 func serve(ctx context.Context, args []string) error {

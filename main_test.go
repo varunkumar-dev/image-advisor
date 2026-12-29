@@ -229,13 +229,27 @@ func TestExitCodes(t *testing.T) {
 	}
 }
 
+// The version of a test program is not that of a release, so this asks nobody.
+func TestUpdateNeedsARelease(t *testing.T) {
+	if out, err := cli(t, "update"); err == nil || !strings.Contains(err.Error(), "only a release can update itself") || out != "" {
+		t.Errorf("%q, %v", out, err)
+	}
+	if _, err := cli(t, "update", "now"); err == nil || !strings.Contains(err.Error(), `unexpected argument "now"`) {
+		t.Error(err)
+	}
+}
+
 func TestUpdateNotice(t *testing.T) {
 	seed(t)
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"tag_name":"v0.2.0"}`)
 	}))
 	defer github.Close()
-	u := update.Checker{HTTP: github.Client(), Cache: cache.New(os.Getenv("IMAGE_ADVISOR_CACHE")), URL: github.URL, Version: "0.1.0"}
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := update.Checker{HTTP: github.Client(), Cache: cache.New(os.Getenv("IMAGE_ADVISOR_CACHE")), URL: github.URL, Version: "0.1.0", Program: program}
 	want := u.Notice(context.Background()) // saves the answer for the offline requests below
 	if want == "" {
 		t.Fatal("no notice")

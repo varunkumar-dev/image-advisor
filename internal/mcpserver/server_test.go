@@ -15,10 +15,13 @@ import (
 	"github.com/varunkumar-dev/image-advisor/internal/model"
 )
 
-func connect(t *testing.T) *mcp.ClientSession {
+func connect(t *testing.T) *mcp.ClientSession { return connectWith(t, "") }
+
+func connectWith(t *testing.T, notice string) *mcp.ClientSession {
 	t.Helper()
 	ctx := context.Background()
-	a := &advisor.Advisor{Source: livetest.New(t).Client(t.TempDir()), Now: time.Now, Timeout: time.Minute}
+	a := &advisor.Advisor{Source: livetest.New(t).Client(t.TempDir()), Now: time.Now, Timeout: time.Minute,
+		UpdateNotice: func(context.Context) string { return notice }}
 	here, there := mcp.NewInMemoryTransports()
 	server, err := New(a, "test").Connect(ctx, there, nil)
 	if err != nil {
@@ -66,6 +69,31 @@ func TestAnswerIsSentOnce(t *testing.T) {
 	}
 	if strings.Contains(text, `"epss"`) {
 		t.Error("the answer has EPSS data, which agents cannot ask for")
+	}
+}
+
+// The user decides about an update, so the agent has to ask.
+func TestAgentAsksBeforeAnUpdate(t *testing.T) {
+	for _, notice := range []string{"", "image-advisor 9.0.0 is available."} {
+		s := connectWith(t, notice)
+		if got := s.InitializeResult().Instructions; !strings.Contains(got, "update only if the user agrees") {
+			t.Errorf("instructions %q", got)
+		}
+		// A version that is out of support gets no recommendation, but the notice still counts.
+		for _, version := range []string{"", "3.8"} {
+			res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: "recommend_image", Arguments: map[string]any{"use_case": "x", "family": "python", "version": version}})
+			if err != nil || res.IsError {
+				t.Fatalf("%v %+v", err, res)
+			}
+			var r model.Result
+			if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &r); err != nil {
+				t.Fatal(err)
+			}
+			asks := len(r.NextSteps) > 0 && strings.Contains(r.NextSteps[len(r.NextSteps)-1], "ask whether to update it")
+			if r.UpdateNotice != notice || asks != (notice != "") {
+				t.Errorf("version %q, notice %q: %q", version, notice, r.NextSteps)
+			}
+		}
 	}
 }
 

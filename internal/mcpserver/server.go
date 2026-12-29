@@ -12,7 +12,7 @@ import (
 	"github.com/varunkumar-dev/image-advisor/internal/model"
 )
 
-const instructions = `Call recommend_image before writing or changing a FROM line in a Dockerfile, or an image in a compose file or Kubernetes manifest. Do not pick images from memory: tags, support dates and vulnerabilities change daily. Read the project first and pass what it needs. The answer has one or two recommendations, each pinned. With two, one has glibc (such as Debian) and one has musl (Alpine): follow how_to_choose, going by what the project installs, and tell the user which one you chose, why, and the vulnerability numbers of both. Then build the application and run its tests. If they fail because of the image, do what next_steps says. Do not switch to another runner-up without checking its known_exploited list. If the answer has an update_notice, pass it on to the user, but do not update the program yourself.`
+const instructions = `Call recommend_image before writing or changing a FROM line in a Dockerfile, or an image in a compose file or Kubernetes manifest. Do not pick images from memory: tags, support dates and vulnerabilities change daily. Read the project first and pass what it needs. The answer has one or two recommendations, each pinned. With two, one has glibc (such as Debian) and one has musl (Alpine): follow how_to_choose, going by what the project installs, and tell the user which one you chose, why, and the vulnerability numbers of both. Then build the application and run its tests. If they fail because of the image, do what next_steps says. Do not switch to another runner-up without checking its known_exploited list. If the answer has an update_notice, update only if the user agrees.`
 
 // Input is the tool's arguments.
 type Input struct {
@@ -67,6 +67,10 @@ func New(a *advisor.Advisor, version string) *mcp.Server {
 		})
 		if err != nil {
 			return nil, nil, err
+		}
+		// In a trial, an agent that was only given the notice did not mention it.
+		if res.UpdateNotice != "" {
+			res.NextSteps = append(res.NextSteps, "In your reply, tell the user that a newer version of image-advisor is available, and ask whether to update it. Do what update_notice says only if they agree.")
 		}
 		b, err := json.Marshal(res)
 		if err != nil {

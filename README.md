@@ -117,9 +117,18 @@ This puts the program in the folder that `go env GOBIN` prints or, if that print
 
 ## Update
 
-The program doesn't update itself. When a newer release is available, the answer ends with a notice, and an AI coding agent gets the same text as `update_notice`. If GitHub can't be reached, there's no notice, and the answer doesn't wait for it. A build from source only shows one if it was made from a release's tag.
+The program never updates itself without being asked. When a newer release is available, the answer ends with a notice, and an AI coding agent gets the same text as `update_notice`. The agent is told to ask you first, and to update only if you agree. You can also do it yourself:
 
-To update, [download, check and unpack](#install) the new version over the old one, then restart your AI coding agent. The MCP setup stays the same, and so do the saved answers.
+```bash
+~/.local/bin/image-advisor update
+```
+
+This downloads the newest release for your computer from GitHub, compares it with `checksums.txt`, and checks that it runs. Only then does it replace the old program. If anything goes wrong, the old one stays. As with a download by hand, the check can't tell you who put the file there. Afterwards, restart your AI coding agent, because the old version runs until then. The MCP setup stays the same, and so do the saved answers.
+
+- **Claude Desktop and other apps with the MCP bundle:** the app looks after its own copy, so download the new `image-advisor.mcpb` from the [latest release](https://github.com/varunkumar-dev/image-advisor/releases/latest) and install it there.
+- **Built from source:** get the newest source code and run `go install` again. Such a build only shows a notice, or updates this way, if it was made from a release's tag.
+
+If GitHub can't be reached, there's no notice, and the answer doesn't wait for it.
 
 The facts about images don't depend on this. They are looked up live by every version.
 
@@ -266,7 +275,7 @@ Docker publishes a list of contents with about three quarters of the images. For
 
 **When a source is down.** It tries again twice, unless the source asks for a longer wait than five seconds. If that fails, you get its last saved answer, with a warning that says how old it is. After 7 days the tool refuses to answer unless you use `--offline`. If nothing was saved, it leaves out the images it couldn't check and lists them with the reason, or tells you it can't answer. That includes an image with only some of its vulnerability details missing, because it would look safer than it is. CISA's list has a second source, its copy on GitHub. The copy is also used when the first list is damaged, such as one with fewer entries than it says it has. Without either, there is no recommendation.
 
-**Privacy.** The sources see only the names and versions of public images and the software in them. The question to GitHub about a newer version doesn't say which one you have. Nothing about your project is sent, including the use case, and there's no usage tracking.
+**Privacy.** The sources see only the names and versions of public images and the software in them. The question to GitHub about a newer version doesn't say which one you have. An update downloads the file for your system, so GitHub sees which one that is. Nothing about your project is sent, including the use case, and there's no usage tracking.
 
 ## How accurate it is
 

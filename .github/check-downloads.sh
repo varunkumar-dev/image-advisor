@@ -44,6 +44,9 @@ for system in darwin linux windows; do
   done
 done
 
+# The update command has to find the right file for each system, and the program in it.
+IMAGE_ADVISOR_DIST="$PWD/dist" CGO_ENABLED=0 go test -trimpath -count=1 -run '^TestRealDownloads$' ./internal/update
+
 IMAGE_ADVISOR_PROGRAM="$work/image-advisor_$(go env GOHOSTOS)_$(go env GOHOSTARCH)/image-advisor"
 export IMAGE_ADVISOR_PROGRAM
 got=$("$IMAGE_ADVISOR_PROGRAM" version)
