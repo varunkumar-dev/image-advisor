@@ -1,5 +1,9 @@
 # image-advisor
 
+[![Checks](https://github.com/varunkumar-dev/image-advisor/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/varunkumar-dev/image-advisor/actions/workflows/checks.yml)
+[![Release](https://img.shields.io/github/v/release/varunkumar-dev/image-advisor)](https://github.com/varunkumar-dev/image-advisor/releases/latest)
+[![Go](https://img.shields.io/github/go-mod/go-version/varunkumar-dev/image-advisor)](go.mod)
+[![Licence](https://img.shields.io/github/license/varunkumar-dev/image-advisor)](LICENSE)
 [![image-advisor on Glama](https://glama.ai/mcp/servers/varunkumar-dev/image-advisor/badges/score.svg)](https://glama.ai/mcp/servers/varunkumar-dev/image-advisor)
 
 Ask an AI model for a Dockerfile and it picks the base image from memory. It can't know which tags were rebuilt last week, which are out of support, or which picked up a critical vulnerability this morning.
