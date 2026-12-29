@@ -200,16 +200,12 @@ func TestRealProgram(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Error("no progress was reported")
 	}
-	b, _ := json.Marshal(res.StructuredContent)
 	var r model.Result
-	if err := json.Unmarshal(b, &r); err != nil {
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &r); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(r.Recommendations[0].Pinned, "python:3.13-slim@sha256:") || r.UseCase != "FastAPI service" {
 		t.Fatalf("pick %+v", r.Recommendations[0])
-	}
-	if text := res.Content[0].(*mcp.TextContent).Text; !strings.Contains(text, r.Recommendations[0].Pinned) {
-		t.Fatal("text answer has no pinned image")
 	}
 	bad := call(map[string]any{"use_case": "x", "offline": true})
 	if !bad.IsError || !strings.Contains(bad.Content[0].(*mcp.TextContent).Text, "python") {

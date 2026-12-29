@@ -5,9 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 
-	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/varunkumar-dev/image-advisor/internal/advisor"
@@ -33,31 +31,6 @@ type Input struct {
 	Offline       bool     `json:"offline,omitempty" jsonschema:"use only what earlier requests saved, without the network"`
 }
 
-// outputSchema describes the answer. Only the command line can ask for EPSS data,
-// so epss is left out, to keep the description short.
-func outputSchema() *jsonschema.Schema {
-	s, err := jsonschema.For[model.Result](nil)
-	if err != nil {
-		panic(err) // as mcp.AddTool does; it depends on nothing but the type
-	}
-	leaveOut(s, "epss")
-	return s
-}
-
-// leaveOut removes a property wherever it is in a schema.
-func leaveOut(s *jsonschema.Schema, name string) {
-	if s == nil {
-		return
-	}
-	delete(s.Properties, name)
-	s.PropertyOrder = slices.DeleteFunc(s.PropertyOrder, func(p string) bool { return p == name })
-	for _, p := range s.Properties {
-		leaveOut(p, name)
-	}
-	leaveOut(s.Items, name)
-	leaveOut(s.AdditionalProperties, name)
-}
-
 // New returns the MCP server.
 func New(a *advisor.Advisor, version string) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "image-advisor", Version: version}, &mcp.ServerOptions{Instructions: instructions})
@@ -68,9 +41,8 @@ func New(a *advisor.Advisor, version string) *mcp.Server {
 		Description: "Recommends the best container image with glibc (such as Debian) and the best one with Alpine, or a single one when there is no such choice. Each is pinned by digest and comes with the evidence: vulnerabilities, how many have a fix, size, rebuild date and support end date. " +
 			"Use it whenever a base image or service image is needed. Covers the current Docker Official Images, such as python, node, eclipse-temurin, golang, postgres, redis, nginx and ubuntu. " +
 			"Everything is looked up live, so a first answer can take several seconds.",
-		Annotations:  &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &open},
-		OutputSchema: outputSchema(),
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in Input) (*mcp.CallToolResult, model.Result, error) {
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &open},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in Input) (*mcp.CallToolResult, any, error) {
 		if token := req.Params.GetProgressToken(); token != nil {
 			ctx = advisor.WithProgress(ctx, func(done, total int) {
 				// Progress is only for show, so a failure to send it is ignored.
@@ -94,13 +66,15 @@ func New(a *advisor.Advisor, version string) *mcp.Server {
 			Offline:       in.Offline,
 		})
 		if err != nil {
-			return nil, model.Result{}, err
+			return nil, nil, err
 		}
 		b, err := json.Marshal(res)
 		if err != nil {
-			return nil, model.Result{}, err
+			return nil, nil, err
 		}
-		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}}, res, nil
+		// The answer is sent once, as text, which every agent can read. Some agents
+		// give the model both copies if it is sent as structured content too.
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}}, nil, nil
 	})
 	return s
 }

@@ -5,7 +5,6 @@ go 1.27.5
 require (
 	github.com/anchore/syft v1.58.0
 	github.com/google/go-containerregistry v0.22.1
-	github.com/google/jsonschema-go v0.4.3
 	github.com/google/osv-scalibr v0.5.4
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/package-url/packageurl-go v0.1.7
@@ -150,6 +149,7 @@ require (
 	github.com/golang/groupcache v0.0.0-20241129210726-2c02b8208cf8 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
 	github.com/google/go-intervals v0.0.2 // indirect
+	github.com/google/jsonschema-go v0.4.3 // indirect
 	github.com/google/licensecheck v0.3.1 // indirect
 	github.com/google/pprof v0.0.0-20261016150608-1facf8f91b50 // indirect
 	github.com/google/s2a-go v0.1.10 // indirect

@@ -4,12 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/varunkumar-dev/image-advisor/internal/advisor"
@@ -44,61 +42,30 @@ func tool(t *testing.T, s *mcp.ClientSession) *mcp.Tool {
 	return tools.Tools[0]
 }
 
-// properties lists the paths of everything a schema names.
-func properties(schema any, path string) []string {
-	var out []string
-	switch v := schema.(type) {
-	case map[string]any:
-		for k, inner := range v {
-			if named, ok := inner.(map[string]any); ok && k == "properties" {
-				for name, p := range named {
-					out = append(out, path+"."+name)
-					out = append(out, properties(p, path+"."+name)...)
-				}
-				continue
-			}
-			out = append(out, properties(inner, path)...)
-		}
-	case []any:
-		for _, inner := range v {
-			out = append(out, properties(inner, path)...)
-		}
+// An agent can give its model everything that is sent, so a second copy of the
+// answer, a description of its format or data nobody asked for would only cost
+// context.
+func TestAnswerIsSentOnce(t *testing.T) {
+	s := connect(t)
+	if got := tool(t, s).OutputSchema; got != nil {
+		t.Errorf("the tool describes its answer's format: %v", got)
 	}
-	slices.Sort(out)
-	return out
-}
-
-// Agents cannot ask for EPSS data, so reading about it would only cost them
-// context. Everything else in the answer is described.
-func TestOutputSchemaLeavesOutEPSS(t *testing.T) {
-	got := properties(tool(t, connect(t)).OutputSchema, "")
-	full, err := jsonschema.For[model.Result](nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := json.Marshal(full)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var all any
-	if err := json.Unmarshal(b, &all); err != nil {
-		t.Fatal(err)
-	}
-	epss := func(path string) bool { return strings.Contains(path+".", ".epss.") }
-	want := properties(all, "")
-	if !slices.ContainsFunc(want, epss) {
-		t.Fatal("the answer has no epss any more, so nothing needs to be left out")
-	}
-	if want = slices.DeleteFunc(want, epss); !slices.Equal(got, want) {
-		t.Errorf("\n got %v\nwant %v", got, want)
-	}
-}
-
-// The answer still has to match its description, or the call fails.
-func TestAnswerMatchesTheSchema(t *testing.T) {
-	res, err := connect(t).CallTool(context.Background(), &mcp.CallToolParams{Name: "recommend_image", Arguments: map[string]any{"use_case": "x", "family": "python", "arch": []string{"amd64", "arm64"}}})
-	if err != nil || res.IsError || res.StructuredContent == nil {
+	res, err := s.CallTool(context.Background(), &mcp.CallToolParams{Name: "recommend_image", Arguments: map[string]any{"use_case": "x", "family": "python", "arch": []string{"amd64", "arm64"}}})
+	if err != nil || res.IsError || len(res.Content) != 1 {
 		t.Fatalf("%v %+v", err, res)
+	}
+	if res.StructuredContent != nil {
+		t.Error("the answer is also sent as structured content")
+	}
+	text := res.Content[0].(*mcp.TextContent).Text
+	d := json.NewDecoder(strings.NewReader(text))
+	d.DisallowUnknownFields()
+	var r model.Result
+	if err := d.Decode(&r); err != nil || len(r.Recommendations) == 0 || r.Recommendations[0].Pinned == "" || len(r.NextSteps) == 0 {
+		t.Errorf("%v %s", err, text)
+	}
+	if strings.Contains(text, `"epss"`) {
+		t.Error("the answer has EPSS data, which agents cannot ask for")
 	}
 }
 

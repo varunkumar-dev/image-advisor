@@ -141,9 +141,9 @@ Then ask for what you need, such as "write a Dockerfile for this project". The m
 
 ### How much context it uses
 
-Very little. There's only one tool, and its description and options, with the instructions, are about 3,600 characters, or under 1,000 tokens by our estimate. Some agents also load the description of the answer's format, which adds about 7,000 characters.
+Very little. There's only one tool, and its description and options, with the instructions, are about 3,600 characters, or roughly 1,000 tokens.
 
-A typical answer is another 2,500 to 4,300 characters, also around 1,000 tokens. One for two processor types is up to about 5,300 characters. It gives vulnerability counts, not the full list, and names only the ones being used in attacks. So `python:3.13`, with hundreds of vulnerabilities, takes no more room than a clean image.
+A typical answer is another 2,500 to 4,300 characters. The one for `python` took about 2,000 tokens in Claude Code and 1,400 in Codex. One for two processor types is up to about 5,300 characters. The answer is sent once, as text that holds JSON. It gives vulnerability counts, not the full list, and names only the ones being used in attacks. So `python:3.13`, with hundreds of vulnerabilities, takes no more room than a clean image.
 
 ## Use it from the command line
 
