@@ -323,18 +323,7 @@ func run(corpusPath, scannerSpec, familyFilter, cacheDir string, useEPSS bool, j
 			Platforms: []model.Platform{plat},
 		}
 
-		perm, fix, unfixCH := countOSV(vulns)
-		it.report.OS = contents.OS
-		it.report.OSVersion = contents.OSVersion
-		it.report.Libc = contents.Libc
-		it.report.SizeMB = math.Round(plat.SizeMB*10) / 10
-		it.report.Rebuilt = plat.Created
-		it.report.PackageCount = contents.PackageCount
-		it.report.OSVPackages = len(contents.Packages)
-		it.report.OSVTotal = len(dedupOSV(vulns))
-		it.report.OSVPermanent = perm
-		it.report.OSVFixable = fix
-		it.report.OSVUnfixedCH = unfixCH
+		it.report.describe(contents, vulns)
 
 		ref := corpus.Mirror + "/" + p.Repo + "@" + p.PlatformDigest
 		for _, sc := range activeScanners {
@@ -419,6 +408,18 @@ func run(corpusPath, scannerSpec, familyFilter, cacheDir string, useEPSS bool, j
 	}
 	_, err = io.WriteString(stdout, md)
 	return err
+}
+
+// describe fills in what image-advisor found in an image. The size is rounded as
+// in its answers, so that the two can be compared.
+func (r *ImageReport) describe(c live.Contents, vulns []model.Vuln) {
+	r.OS, r.OSVersion, r.Libc = c.OS, c.OSVersion, c.Libc
+	r.SizeMB = engine.ShownMB(c.Platform.SizeMB)
+	r.Rebuilt = c.Platform.Created
+	r.PackageCount = c.PackageCount
+	r.OSVPackages = len(c.Packages)
+	r.OSVTotal = len(dedupOSV(vulns))
+	r.OSVPermanent, r.OSVFixable, r.OSVUnfixedCH = countOSV(vulns)
 }
 
 func runGrype(ctx context.Context, ref, arch string) ([]Finding, error) {
@@ -954,7 +955,8 @@ func buildFamilyPicks(familyOrder []string, byFamily map[string][]rawItem, activ
 		version, variant, arch := group[0].pinned.Version, group[0].pinned.Variant, group[0].pinned.Arch
 		var mixedVer, mixedVar, mixedArch bool
 		failedImages := 0
-		failedGrype := 0
+		failedGrype := map[string]int{} // by C library
+		libcs := []string{"glibc", "musl"}
 		var imgs []model.Image
 		for _, it := range group {
 			if it.pinned.Version != version {
@@ -972,8 +974,11 @@ func buildFamilyPicks(familyOrder []string, byFamily map[string][]rawItem, activ
 			}
 			if grypeEnabled {
 				if _, ok := it.scanned["grype"]; !ok {
-					failedGrype++
+					failedGrype[it.img.Libc]++
 				}
+			}
+			if !slices.Contains(libcs, it.img.Libc) { // such as none, for scratch
+				libcs = append(libcs, it.img.Libc)
 			}
 			imgs = append(imgs, it.img)
 		}
@@ -1001,7 +1006,8 @@ func buildFamilyPicks(familyOrder []string, byFamily map[string][]rawItem, activ
 		if arch == "" {
 			arch = "amd64"
 		}
-		for _, libc := range []string{"glibc", "musl"} {
+		slices.Sort(libcs[2:])
+		for _, libc := range libcs {
 			same := slices.DeleteFunc(slices.Clone(imgs), func(i model.Image) bool { return i.Libc != libc })
 			if len(same) == 0 {
 				continue
@@ -1028,8 +1034,8 @@ func buildFamilyPicks(familyOrder []string, byFamily map[string][]rawItem, activ
 				}
 			}
 			if grypeEnabled {
-				if failedGrype > 0 {
-					fp.GrypeIncomplete = fmt.Sprintf("%d of %d images failed grype scan", failedGrype, len(group))
+				if failed := failedGrype[libc]; failed > 0 {
+					fp.GrypeIncomplete = fmt.Sprintf("%d of %d images failed grype scan", failed, len(same))
 				} else {
 					gSnap := withScannerVulns(snap, group, "grype")
 					if res, err := engine.Recommend(gSnap, req, asOf); err == nil && len(res.Recommendations) > 0 {

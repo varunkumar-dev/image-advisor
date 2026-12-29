@@ -2,7 +2,7 @@
 
 Ask an AI model for a Dockerfile and it picks the base image from memory. It can't know which tags were rebuilt last week, which are out of support, or which picked up a critical vulnerability this morning.
 
-image-advisor fixes that. It's a small program that AI coding agents such as Claude Code, Codex and Cursor can call to ask "which image should I use?". It looks up the current facts, compares the options and answers with the best Debian or Ubuntu image and the best Alpine one, each pinned to an exact build:
+image-advisor fixes that. It's a small program that AI coding agents such as Claude Code, Codex and Cursor can call to ask "which image should I use?". It looks up the current facts, compares the options and answers with the best glibc image (such as Debian or Ubuntu) and the best Alpine one, each pinned to an exact build:
 
 ```
 $ image-advisor recommend --family python
@@ -24,12 +24,12 @@ Checked for amd64. The digest can cover other processor types, which were not ch
 IMAGE                               SCORE   SIZE MB   VULNS  FIXABLE  NO FIX     REBUILT  SUPPORTED UNTIL  LINUX UNTIL
 python:3.15-slim                     91.7      44.6     124        3     121  2026-12-19  2031-10-31       2030-06-30
 python:3.15-alpine                   86.6      20.0       8        8       0  2026-12-16  2031-10-31       2028-11-01
-python:3.15                          68.3     420.0     569        3     566  2026-12-19  2031-10-31       2030-06-30
+python:3.15                          60.1     420.0     589       16     573  2026-12-19  2031-10-31       2030-06-30
 Warning: Alpine mostly does not list vulnerabilities that have no fix, so python:3.15-alpine can have more than are shown. Do not compare its total or its score with those of an image on another distribution.
 Warning: python:3.15 was compared but is not a safe fallback. It contains a known-exploited vulnerability with no fix yet: CVE-2026-123158.
-Next: Build the application and run its tests on that image. If the build or tests fail on python:3.15-alpine because of the image, use python:3.15-slim instead. If they fail on python:3.15-slim because of the image, ask the user what to do. Every other glibc image compared contains a vulnerability that is being used in attacks and has no fix yet.
+Next: Build the application and run its tests on that image. If the build or tests fail on python:3.15-alpine because of the image, use python:3.15-slim instead. If they fail on python:3.15-slim because of the image, ask the user what to do. Every other glibc image compared contains a vulnerability that is being used in attacks and has no fix yet. Tell the user which image you chose and why, and give the numbers for both: python:3.15-slim has 124 known vulnerabilities (3 with a fix, 121 without), and python:3.15-alpine has 8 known vulnerabilities (8 with a fix, 0 without). Add that Alpine mostly does not list the ones without a fix, so its number can be too low.
 
-Checked 2026-12-28T19:08:33Z. Oldest data used: 2026-12-28T15:59:56Z.
+Checked 2026-12-29T00:38:53Z. Oldest data used: 2026-12-28T19:43:28Z.
 ```
 
 Fixed rules rank the images, not the AI, so the same facts always give the same answer. The one thing left to the AI is whether your project works on Alpine, because it can see your project and this tool can't. When there's no such choice, you get one image. It runs on your computer and needs no account or API key.
@@ -113,7 +113,7 @@ cd image-advisor
 go install -ldflags "-s -w" .
 ```
 
-This puts the program in Go's `bin` folder, so you can delete the source folder afterwards. `go env GOPATH` shows where that is. Use that path in place of `~/.local/bin` below.
+This puts the program in the folder that `go env GOBIN` prints or, if that prints nothing, in `$(go env GOPATH)/bin`. You can delete the source folder afterwards. Use that path in place of `~/.local/bin` below.
 
 ## Update
 
@@ -141,9 +141,9 @@ Then ask for what you need, such as "write a Dockerfile for this project". The m
 
 ### How much context it uses
 
-Very little. There's only one tool, and its description and options, with the instructions, are about 3,300 characters, or under 1,000 tokens by our estimate. Some agents also load the description of the answer's format, which adds about 8,200 characters.
+Very little. There's only one tool, and its description and options, with the instructions, are about 3,600 characters, or under 1,000 tokens by our estimate. Some agents also load the description of the answer's format, which adds about 7,000 characters.
 
-A typical answer is another 3,000 to 4,000 characters, also around 1,000 tokens. One for two processor types is up to about 5,000 characters. It gives vulnerability counts, not the full list, and names only the ones being used in attacks. So `python:3.13`, with hundreds of vulnerabilities, takes no more room than a clean image.
+A typical answer is another 2,500 to 4,300 characters, also around 1,000 tokens. One for two processor types is up to about 5,300 characters. It gives vulnerability counts, not the full list, and names only the ones being used in attacks. So `python:3.13`, with hundreds of vulnerabilities, takes no more room than a clean image.
 
 ## Use it from the command line
 
@@ -207,7 +207,7 @@ With several processor types, all of them have to pass. Each gets a score of its
 
 The main counts cover all of them, with each vulnerability counted once. One that has a fix for only some of the packages or processor types it affects counts as fixable, and the answer says so. If it's critical or high where it has no fix, it counts as unfixed among the critical and high ones.
 
-An image is often published on several distribution releases, such as Debian trixie and bookworm. Only Docker's usual one is compared, unless it can't be checked or doesn't fit. Then up to two others are tried. If there is still nothing that fits, or only images with a vulnerability that's being used in attacks, the search goes on, up to 12 images for one request. The answer says how many were left untried, and names them if nothing fits.
+An image is often published on several distribution releases, such as Debian trixie and bookworm. Only Docker's usual one is compared, unless it can't be checked or doesn't fit. Then up to two others are tried. If there is still nothing that fits, or only images with a vulnerability that's being used in attacks, the search goes on, up to 12 images for one request. When a family has images with glibc and images with musl, each kind is searched for on its own, so a good Alpine image doesn't end the search for a Debian one. The answer says how many were left untried, and names them if nothing fits.
 
 If nothing is left, it tells you which rule removed the most. It never relaxes a rule quietly.
 
@@ -239,7 +239,7 @@ The score never chooses between an image with glibc, such as Debian or Ubuntu, a
 
 So the answer gives one rule: use Alpine if everything the project installs works with musl. If not, or if you're unsure, use the other one. If the Alpine build fails, the other one is the fallback. For `postgres`, the answer also says to keep the C library that existing data was created with, because a change can break its indexes.
 
-You get one recommendation when only one kind exists or fits, when you set `--libc` or `--os`, or when only one of the two is free of vulnerabilities that are being used in attacks.
+You get one recommendation when only one kind exists or fits, when you set `--libc` or `--os`, or when only one of the two is free of vulnerabilities that are being used in attacks. You also get one when the best image has no C library at all, because it holds little more than one program (`scratch`).
 
 ## Where the facts come from
 
@@ -251,7 +251,7 @@ There's no saved scan and no list of images to maintain. Each request asks these
 | Is the image deprecated? | [Docker's image documentation](https://github.com/docker-library/docs) | 1 day |
 | Which build does the tag point to now? | Docker Hub | 5 minutes |
 | What's inside it, how big is it, when was it built? | A mirror of Docker Hub run by Google or Amazon, or Docker Hub itself | Never; a build doesn't change |
-| Which vulnerabilities does it have? | [OSV](https://osv.dev), plus Go's vulnerability index for the exact names of Go modules | 1 hour |
+| Which vulnerabilities does it have? | [OSV](https://osv.dev), plus Go's vulnerability index for the exact names of Go modules | 1 hour. Go's index, and severities that come from the general record of a CVE: 1 day |
 | Are any being used in attacks? | [CISA](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) | 1 hour |
 | How likely are they to be exploited? *(optional `--epss` shadow mode)* | [FIRST EPSS](https://www.first.org/epss/data) | 1 day |
 | How long is it supported? | [endoflife.date](https://endoflife.date) | 6 hours |
@@ -262,7 +262,7 @@ Docker publishes a list of contents with about three quarters of the images. For
 
 **Speed.** The first answer for a common image usually takes 5 to 30 seconds, depending on your connection, and repeats take under a second. AI coding agents that support progress messages can show how many images have been checked. A large image without a published list can take half a minute or more. If one isn't ready after 50 seconds, the agent gets an answer without it. Reading continues in the background, so ask again a little later. The command line waits up to 5 minutes.
 
-**Saved answers.** They live in your user cache folder, or in the folder set in `IMAGE_ADVISOR_CACHE`, inside a folder named `image-advisor-v1`. Each one records when it was fetched, so copying the folder doesn't make it look newer. Answers over 30 days old are never used, and are deleted the next time the program starts. Damaged ones are fetched again. Other files are never touched. The tool trusts what is in there, so don't share the folder with anyone, or any build job, that you wouldn't trust to choose the image.
+**Saved answers.** They live in `<user cache folder>/image-advisor/image-advisor-v1`, or in `$IMAGE_ADVISOR_CACHE/image-advisor-v1` if you set `IMAGE_ADVISOR_CACHE`. The user cache folder is usually `~/Library/Caches` on a Mac, `~/.cache` on Linux and `%LocalAppData%` on Windows. Each one records when it was fetched, so copying the folder doesn't make it look newer. Answers over 30 days old are never used, and are deleted the next time the program starts. Damaged ones are fetched again. Other files are never touched. The tool trusts what is in there, so don't share the folder with anyone, or any build job, that you wouldn't trust to choose the image.
 
 **When a source is down.** It tries again twice, unless the source asks for a longer wait than five seconds. If that fails, you get its last saved answer, with a warning that says how old it is. After 7 days the tool refuses to answer unless you use `--offline`. If nothing was saved, it leaves out the images it couldn't check and lists them with the reason, or tells you it can't answer. That includes an image with only some of its vulnerability details missing, because it would look safer than it is. CISA's list has a second source, its copy on GitHub. The copy is also used when the first list is damaged, such as one with fewer entries than it says it has. Without either, there is no recommendation.
 

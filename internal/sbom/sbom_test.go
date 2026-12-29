@@ -51,6 +51,11 @@ func TestParse(t *testing.T) {
 		{"RPM source names and epochs", []string{"pkg:rpm/rocky/dbus-libs@1.14.10-6.el10?distro=rocky-10.3&epoch=1&upstream=dbus-1.14.10-6.el10.src.rpm"},
 			Contents{OS: "rocky", OSVersion: "10.3", Libc: "glibc", PackageCount: 1, Packages: []model.Package{
 				{Ecosystem: "Rocky Linux:10", Name: "dbus", Version: "1:1.14.10-6.el10"}, {Ecosystem: "Rocky Linux:10", Name: "dbus-libs", Version: "1:1.14.10-6.el10"}}}},
+		{"epoch both in the version and on its own", []string{
+			"pkg:rpm/rocky/dbus-libs@1%3A1.14.10-6.el10?distro=rocky-10.3&epoch=1&upstream=dbus-1.14.10-6.el10.src.rpm",
+			"pkg:rpm/rocky/dbus-libs@1.14.10-6.el10?distro=rocky-10.3&epoch=1&upstream=dbus-1.14.10-6.el10.src.rpm"},
+			Contents{OS: "rocky", OSVersion: "10.3", Libc: "glibc", PackageCount: 1, Packages: []model.Package{
+				{Ecosystem: "Rocky Linux:10", Name: "dbus", Version: "1:1.14.10-6.el10"}, {Ecosystem: "Rocky Linux:10", Name: "dbus-libs", Version: "1:1.14.10-6.el10"}}}},
 		{"Ubuntu, with paid updates", []string{"pkg:deb/ubuntu/bash@5.2.21-2ubuntu4?os_name=ubuntu&os_version=24.04"},
 			Contents{OS: "ubuntu", OSVersion: "24.04", Libc: "glibc", HasShell: true, PackageCount: 1, Packages: []model.Package{
 				{Ecosystem: "Ubuntu:24.04:LTS", Name: "bash", Version: "5.2.21-2ubuntu4"}, {Ecosystem: "Ubuntu:Pro:24.04:LTS", Name: "bash", Version: "5.2.21-2ubuntu4"}}}},

@@ -32,6 +32,13 @@ const (
 
 var cveRE = regexp.MustCompile(`^CVE-\d{4}-\d{4,}$`)
 
+// CVE returns an ID the way Scores keys it. It reports false for an ID that EPSS
+// does not cover, such as GHSA-* or Debian's TEMP-*.
+func CVE(id string) (string, bool) {
+	id = strings.ToUpper(strings.TrimSpace(id))
+	return id, cveRE.MatchString(id)
+}
+
 // Score is one CVE's FIRST EPSS prediction.
 type Score struct {
 	CVE        string  `json:"cve"`
@@ -88,9 +95,8 @@ type cachedEntry struct {
 func (c *Client) Scores(ctx context.Context, ids []string) (map[string]Score, cache.Info, error) {
 	var valid []string
 	for _, id := range ids {
-		id = strings.ToUpper(strings.TrimSpace(id))
-		if cveRE.MatchString(id) {
-			valid = append(valid, id)
+		if cve, ok := CVE(id); ok {
+			valid = append(valid, cve)
 		}
 	}
 	slices.Sort(valid)

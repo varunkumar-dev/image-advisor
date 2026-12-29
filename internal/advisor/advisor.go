@@ -304,29 +304,49 @@ func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Req
 	// free of a vulnerability that is being used in attacks. An image with one of
 	// those is only a last resort, so the search goes on until there is a better
 	// one, or until too many have been looked at.
+	//
+	// The answer can have an image for each C library, so when both are on offer
+	// the search is for one of each. A good image with one of them does not end
+	// the search for the other.
 	fits := func(i model.Image) bool { return engine.Fits(i, *s, r, asOf) }
 	good := func(i model.Image) bool { return fits(i) && !engine.Attacked(i, *s, r) }
-	found := slices.ContainsFunc(s.Images, good)
-	untried := make([][]model.Image, len(todo))
+	offers := func(libc string) bool {
+		return slices.ContainsFunc(todo, func(i model.Image) bool { return libcOf(i) == libc })
+	}
+	both := r.Libc == "any" && offers("glibc") && offers("musl")
+	// among reports whether one of the images that could stand in for img is so.
+	among := func(img model.Image, is func(model.Image) bool) bool {
+		libc := libcOf(img)
+		return slices.ContainsFunc(s.Images, func(i model.Image) bool { return (!both || libc == "" || libcOf(i) == libc) && is(i) })
+	}
+	type search struct {
+		usual model.Image
+		left  []model.Image // its other builds that were not tried
+	}
+	untried := make([]search, 0, len(todo))
 	for n, img := range todo {
 		ok := results[n].err == nil && results[n].problem == "" && fits(img)
-		if found && (ok || ctx.Err() != nil) {
+		if among(img, good) && (ok || ctx.Err() != nil) {
 			continue
 		}
-		untried[n] = engine.Alternatives(*s, img, r, asOf)
+		untried = append(untried, search{img, engine.Alternatives(*s, img, r, asOf)})
 	}
-	if !found {
+	for _, img := range skipped {
 		// These were left out above, so their other builds were not tried either.
-		for _, img := range skipped {
-			untried = append(untried, engine.Alternatives(*s, img, r, asOf))
+		if !among(img, good) {
+			untried = append(untried, search{img, engine.Alternatives(*s, img, r, asOf)})
 		}
 	}
 	looked := len(todo)
-	for first := true; ctx.Err() == nil && (first || !found); first = false {
+	for first := true; ctx.Err() == nil; first = false {
 		var others []model.Image
-		for n, u := range untried {
-			take := min(len(u), maxOthers, maxLookups-looked-len(others))
-			others, untried[n] = append(others, u[:take]...), u[take:]
+		for n := range untried {
+			u := &untried[n]
+			if !first && among(u.usual, good) {
+				continue
+			}
+			take := min(len(u.left), maxOthers, maxLookups-looked-len(others))
+			others, u.left = append(others, u.left[:take]...), u.left[take:]
 		}
 		if len(others) == 0 {
 			break
@@ -334,14 +354,17 @@ func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Req
 		s.Images = append(s.Images, others...)
 		settle(others, a.look(ctx, others, r.Arch, support, asOf, ev, looked, report))
 		looked += len(others)
-		found = slices.ContainsFunc(s.Images, good)
 	}
-	if left := slices.Concat(untried...); len(left) > 0 {
-		skipped = append(skipped, left...)
-		might := "might fit"
-		if !found && slices.ContainsFunc(s.Images, fits) {
+	var left []model.Image
+	might := "might fit"
+	for _, u := range untried {
+		left = append(left, u.left...)
+		if len(u.left) > 0 && !among(u.usual, good) && among(u.usual, fits) {
 			might = "might fit without a vulnerability that is being used in attacks"
 		}
+	}
+	if len(left) > 0 {
+		skipped = append(skipped, left...)
 		were := "builds on other distribution releases " + might + ", but were"
 		if len(left) == 1 {
 			were = "build on another distribution release " + might + ", but was"
@@ -352,6 +375,25 @@ func (a *Advisor) lookInside(ctx context.Context, s *model.Snapshot, r model.Req
 		notes = append(notes, fmt.Sprintf("%d of %d images could not be looked up and were left out; see rejected.", failed, looked))
 	}
 	return notes, skipped
+}
+
+// libcOf is the C library that an image is recommended for: glibc, musl, or ""
+// when it has none or that is not known. Like the engine, it counts an image with
+// musl on only some processor types as musl. An image that could not be looked
+// inside goes by its name, or by that of its other builds when its own names no
+// distribution.
+func libcOf(i model.Image) string {
+	system := official.Distribution(i.Tag)
+	if system == "" && len(i.Alternatives) > 0 {
+		system = official.Distribution(i.Alternatives[0].Tag)
+	}
+	switch {
+	case strings.Contains(i.Libc, "musl"), i.Libc == "" && system == "alpine":
+		return "musl"
+	case i.Libc == "glibc", i.Libc == "" && system != "":
+		return "glibc"
+	}
+	return ""
 }
 
 // outcome says why an image cannot be recommended: it has a problem of its own,
@@ -504,7 +546,7 @@ func (a *Advisor) attachEPSS(ctx context.Context, s model.Snapshot, r model.Requ
 		}
 		byImage[img.Ref()] = vs
 	}
-	var allIDs []string
+	var cves []string
 	var shown []*model.Scored
 	for i := range res.Recommendations {
 		shown = append(shown, &res.Recommendations[i].Scored)
@@ -517,17 +559,22 @@ func (a *Advisor) attachEPSS(ctx context.Context, s model.Snapshot, r model.Requ
 	}
 	for _, sc := range shown {
 		for _, v := range byImage[sc.Image] {
-			allIDs = append(allIDs, v.ID)
+			if cve, ok := epss.CVE(v.ID); ok {
+				cves = append(cves, cve)
+			}
 		}
 	}
-	if len(allIDs) == 0 {
+	if len(cves) == 0 {
 		return ""
 	}
 	ectx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	scores, info, err := src.EPSS(ectx, allIDs)
+	scores, info, err := src.EPSS(ectx, cves)
 	var partial *epss.PartialError
 	if err != nil && !errors.As(err, &partial) {
+		if r.Offline || errors.Is(err, cache.ErrOffline) {
+			return "FIRST EPSS shadow data is unavailable offline; shadow EPSS data was omitted."
+		}
 		return "FIRST EPSS could not be reached; shadow EPSS data was omitted."
 	}
 	if !r.Offline && info.Stale && !info.At.IsZero() && now.Sub(info.At) > refuseAge {
@@ -563,26 +610,35 @@ func (a *Advisor) attachEPSS(ctx context.Context, s model.Snapshot, r model.Requ
 	return strings.Join(notes, " ")
 }
 
+// summarizeEPSS returns nil for an image without CVEs, because EPSS says nothing
+// about it.
 func summarizeEPSS(vulns []model.Vuln, scores map[string]epss.Score, missing map[string]bool) *model.EPSSSummary {
 	type state struct{ fixable, unfixed bool }
 	seen := map[string]state{}
 	for _, v := range vulns {
-		st := seen[v.ID]
+		cve, ok := epss.CVE(v.ID)
+		if !ok {
+			continue
+		}
+		st := seen[cve]
 		if v.Fixable {
 			st.fixable = true
 		} else {
 			st.unfixed = true
 		}
-		seen[v.ID] = st
+		seen[cve] = st
+	}
+	if len(seen) == 0 {
+		return nil
 	}
 	out := &model.EPSSSummary{}
 	var minDate, maxDate string
-	for id, st := range seen {
-		if missing[strings.ToUpper(id)] {
+	for cve, st := range seen {
+		if missing[cve] {
 			out.Missing++
 			continue
 		}
-		s, ok := scores[id]
+		s, ok := scores[cve]
 		if !ok {
 			continue
 		}

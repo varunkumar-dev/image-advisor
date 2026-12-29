@@ -192,6 +192,8 @@ func printText(w io.Writer, r model.Result) {
 				fmt.Fprintln(w)
 			}
 			fmt.Fprintf(w, "FROM %s\n\n%s\n%s\n", p.Pinned, p.Why, p.Summary)
+			// Only recommendations get this line, to keep the text short. The
+			// JSON answer has it for every image that has CVEs.
 			if p.Vulns.EPSS != nil {
 				printEPSS(w, *p.Vulns.EPSS)
 			}

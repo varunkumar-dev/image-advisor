@@ -19,6 +19,7 @@ import (
 
 	"github.com/varunkumar-dev/image-advisor/internal/advisor"
 	"github.com/varunkumar-dev/image-advisor/internal/cache"
+	"github.com/varunkumar-dev/image-advisor/internal/epss"
 	"github.com/varunkumar-dev/image-advisor/internal/livetest"
 	"github.com/varunkumar-dev/image-advisor/internal/model"
 	"github.com/varunkumar-dev/image-advisor/internal/update"
@@ -100,6 +101,32 @@ func TestTextAnswerWithTwoRecommendations(t *testing.T) {
 	}
 	if !strings.Contains(out, "\nNext: Build the application and run its tests on that image. If the build or tests fail on python:3.13-alpine because of the image, use python:3.13-slim instead. Tell the user which image you chose and why, ") {
 		t.Errorf("no next steps:\n%s", out)
+	}
+}
+
+// An image without CVEs has nothing to say about EPSS, so it gets no line.
+func TestEPSSIsOnlyShownForImagesWithCVEs(t *testing.T) {
+	seed(t)
+	args := []string{"recommend", "--family", "python", "--offline", "--epss"}
+	out, err := cli(t, args...)
+	if err != nil || strings.Contains(out, "Shadow EPSS") || !strings.Contains(out, "Warning: FIRST EPSS shadow data is unavailable offline") {
+		t.Errorf("nothing saved: %v\n%s", err, out)
+	}
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"status":"OK","data":[{"cve":"CVE-2026-1000","epss":"0.42","percentile":"0.97","date":"2026-12-27"}]}`)
+	}))
+	defer first.Close()
+	c := epss.Client{HTTP: first.Client(), Base: first.URL, Cache: cache.New(os.Getenv("IMAGE_ADVISOR_CACHE"))}
+	if _, _, err := c.Scores(context.Background(), []string{"CVE-2026-1000"}); err != nil { // saves the score
+		t.Fatal(err)
+	}
+	// python:3.13-slim has one CVE and python:3.13-alpine has none.
+	out, err = cli(t, args...)
+	if err != nil || strings.Count(out, "Shadow EPSS") != 1 || !strings.Contains(out, "Shadow EPSS (2026-12-27): 1 scored, max 42.0%") {
+		t.Errorf("text: %v\n%s", err, out)
+	}
+	if out, err = cli(t, append(args, "--json")...); err != nil || strings.Count(out, `"epss": {`) != 1 {
+		t.Errorf("JSON: %v\n%s", err, out)
 	}
 }
 

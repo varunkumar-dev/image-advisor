@@ -723,3 +723,212 @@ func TestOfflineEPSSUpdatesOldestData(t *testing.T) {
 		t.Fatalf("omitted stale EPSS polluted freshness: %+v", on.Freshness)
 	}
 }
+
+// eachLibc has Python builds on several Debian and Alpine releases. change can
+// alter what is inside one, or make reading it fail.
+type eachLibc struct {
+	attacked
+	change func(tag string, c *live.Contents) error
+}
+
+func (e eachLibc) Contents(ctx context.Context, repo, tag, arch string) (live.Contents, error) {
+	c, err := e.attacked.Contents(ctx, repo, tag, arch)
+	if strings.Contains(tag, "alpine") {
+		c.OS, c.OSVersion, c.Libc = "alpine", "3.25", "musl"
+	}
+	if err == nil && e.change != nil {
+		err = e.change(tag, &c)
+	}
+	return c, err
+}
+
+// A clean image with one C library does not end the search for one with the
+// other. Without this, an image is missing from the answer although it is there.
+func TestOtherBuildsAreTriedForEachLibc(t *testing.T) {
+	build := func(line string, glibc, musl int) string {
+		out := ""
+		for n, release := range []string{"trixie", "bookworm", "bullseye", "buster"}[:glibc] {
+			out += "Tags: 3." + line + ".1-" + release + ", 3." + line + "-" + release
+			if n == 0 {
+				out += ", 3." + line
+			}
+			out += "\nArchitectures: amd64\n\n"
+		}
+		for n, release := range []string{"alpine3.25", "alpine3.24", "alpine3.23", "alpine3.22"}[:musl] {
+			out += "Tags: 3." + line + ".1-" + release + ", 3." + line + "-" + release
+			if n == 0 {
+				out += ", 3." + line + "-alpine"
+			}
+			out += "\nArchitectures: amd64\n\n"
+		}
+		return out
+	}
+	is := func(tags ...string) func(string) bool {
+		return func(t string) bool { return slices.Contains(tags, t) }
+	}
+	glibc := func(t string) bool { return !strings.Contains(t, "alpine") }
+	big := func(tags ...string) func(string, *live.Contents) error {
+		return func(t string, c *live.Contents) error {
+			if slices.Contains(tags, t) {
+				c.Platform.SizeMB = 500
+			}
+			return nil
+		}
+	}
+	unread := func(tags ...string) func(string, *live.Contents) error {
+		return func(t string, c *live.Contents) error {
+			if slices.Contains(tags, t) {
+				return errors.New("broken layer")
+			}
+			return nil
+		}
+	}
+	all, five := build("13", 4, 4), ""
+	for line := 13; line < 18; line++ {
+		five += build(fmt.Sprint(line), 3, 1)
+	}
+	for _, c := range []struct {
+		name, library string
+		req           model.Request
+		attacked      func(string) bool
+		change        func(string, *live.Contents) error
+		best          []string
+		looked        int
+		warning       string
+	}{
+		{"both are clean", all, model.Request{}, is(), nil, []string{"3.13", "3.13-alpine"}, 2, ""},
+		{"glibc is attacked", all, model.Request{}, is("3.13"), nil, []string{"3.13-bookworm", "3.13-alpine"}, 4, "1 more build on another distribution release might fit, but was not compared."},
+		{"musl is attacked", all, model.Request{}, is("3.13-alpine"), nil, []string{"3.13", "3.13-alpine3.23"}, 4, "1 more build on another distribution release might fit, but was not compared."},
+		{"both are attacked", all, model.Request{}, is("3.13", "3.13-alpine"), nil, []string{"3.13-bookworm", "3.13-alpine3.23"}, 6, "2 more builds on other distribution releases might fit, but were not compared."},
+		{"only the third other glibc one fits", all, model.Request{MaxSizeMB: 50}, is(), big("3.13", "3.13-bookworm", "3.13-bullseye"), []string{"3.13-buster", "3.13-alpine"}, 5, ""},
+		{"only the third other musl one fits", all, model.Request{MaxSizeMB: 50}, is(), big("3.13-alpine", "3.13-alpine3.24", "3.13-alpine3.23"), []string{"3.13", "3.13-alpine3.22"}, 5, ""},
+		{"only the third other glibc one is clean", all, model.Request{MaxSizeMB: 50}, is("3.13-bookworm", "3.13-bullseye"), big("3.13"), []string{"3.13-buster", "3.13-alpine"}, 5, ""},
+		{"the usual glibc one cannot be read", all, model.Request{}, is("3.13-bookworm", "3.13-bullseye"), unread("3.13"), []string{"3.13-buster", "3.13-alpine"}, 5, ""},
+		{"the usual musl one cannot be read", all, model.Request{}, is("3.13-alpine3.24", "3.13-alpine3.23"), unread("3.13-alpine"), []string{"3.13", "3.13-alpine3.22"}, 5, ""},
+		{"every glibc one is attacked", all, model.Request{}, glibc, nil, []string{"3.13-alpine"}, 5, ""},
+		{"too many to look at", five, model.Request{Version: "3"}, glibc, nil, []string{"3.13-alpine"}, maxLookups, "8 more builds on other distribution releases might fit without a vulnerability that is being used in attacks, but were not compared."},
+		{"musl was asked for", all, model.Request{Libc: "musl"}, is("3.13"), nil, []string{"3.13-alpine"}, 2, ""},
+		{"alpine was asked for", all, model.Request{OS: "alpine"}, is("3.13"), nil, []string{"3.13-alpine"}, 2, ""},
+		{"an image without a C library does not count as glibc", all, model.Request{}, is("3.13-alpine"), func(t string, c *live.Contents) error {
+			if t == "3.13" {
+				c.OS, c.OSVersion, c.Libc = "scratch", "", "none"
+			}
+			return nil
+		}, []string{"3.13"}, 2, ""},
+	} {
+		s := eachLibc{attacked{livetest.New(t).Client(t.TempDir()), c.library, c.attacked, nil, &sync.Mutex{}, map[string]bool{}}, c.change}
+		c.req.Family = "python"
+		res, err := advise(s).Recommend(ctx, c.req)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		want := []string{}
+		for _, tag := range c.best {
+			want = append(want, "python:"+tag)
+		}
+		if got := recommended(res); !slices.Equal(got, want) {
+			t.Errorf("%s: recommended %v, want %v", c.name, got, want)
+		}
+		if len(s.seen) != c.looked {
+			t.Errorf("%s: looked at %v", c.name, s.seen)
+		}
+		if warnings := strings.Join(res.Warnings, "\n"); !strings.Contains(warnings, c.warning) || (c.warning == "" && strings.Contains(warnings, "not compared")) {
+			t.Errorf("%s: %s", c.name, warnings)
+		}
+	}
+}
+
+// found gives every image the same vulnerabilities and counts the requests for
+// EPSS scores.
+type found struct {
+	withEPSS
+	vulns []model.Vuln
+	asked *int
+}
+
+func (f found) Vulns(context.Context, []model.Package) ([]model.Vuln, bool, cache.Info, error) {
+	return f.vulns, true, cache.Info{At: now}, nil
+}
+
+func (f found) EPSS(ctx context.Context, cves []string) (map[string]epss.Score, cache.Info, error) {
+	*f.asked++
+	return f.withEPSS.EPSS(ctx, cves)
+}
+
+func TestOfflineWithoutSavedEPSS(t *testing.T) {
+	c := livetest.New(t).Client(t.TempDir())
+	c.EPSSClient = &epss.Client{HTTP: c.HTTP, Base: "http://127.0.0.1:1", Cache: c.Cache}
+	if _, err := advise(c).Recommend(ctx, model.Request{Family: "python"}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := advise(c).Recommend(ctx, model.Request{Family: "python", Offline: true, ShadowEPSS: true})
+	if err != nil || len(res.Recommendations) != 2 {
+		t.Fatalf("%v %+v", err, res)
+	}
+	warnings := strings.Join(res.Warnings, "\n")
+	if !strings.Contains(warnings, "FIRST EPSS shadow data is unavailable offline; shadow EPSS data was omitted.") || strings.Contains(warnings, "could not be reached") {
+		t.Errorf("warnings: %s", warnings)
+	}
+	if res.Recommendations[0].Vulns.EPSS != nil || slices.Contains(res.Freshness.Sources, "FIRST EPSS") {
+		t.Errorf("summary %+v, sources %v", res.Recommendations[0].Vulns.EPSS, res.Freshness.Sources)
+	}
+	// With the network, the source is what failed.
+	res, err = advise(c).Recommend(ctx, model.Request{Family: "python", ShadowEPSS: true})
+	if err != nil || !strings.Contains(strings.Join(res.Warnings, "\n"), "FIRST EPSS could not be reached; shadow EPSS data was omitted.") {
+		t.Errorf("%v %v", err, res.Warnings)
+	}
+}
+
+// An image without CVEs gets no summary, whatever it is shown with.
+func TestOnlyImagesWithCVEsHaveEPSS(t *testing.T) {
+	c := livetest.New(t).Client(t.TempDir())
+	scores := map[string]epss.Score{"CVE-2026-1000": {CVE: "CVE-2026-1000", EPSS: 0.42, Date: "2026-12-24"}}
+	for libc, want := range map[string][]bool{"any": {true, false}, "glibc": {true}, "musl": {false}} {
+		res, err := advise(withEPSS{Client: c, scores: scores}).Recommend(ctx, model.Request{Family: "python", Libc: libc, ShadowEPSS: true})
+		if err != nil || len(res.Recommendations) != len(want) {
+			t.Fatalf("%s: %v %+v", libc, err, res)
+		}
+		for n, i := range res.Recommendations {
+			if (i.Vulns.EPSS != nil) != want[n] {
+				t.Errorf("%s: %s has %+v", libc, i.Image, i.Vulns.EPSS)
+			}
+		}
+		if slices.Contains(res.Freshness.Sources, "FIRST EPSS") != slices.Contains(want, true) {
+			t.Errorf("%s: sources %v", libc, res.Freshness.Sources)
+		}
+	}
+}
+
+func TestVulnerabilitiesThatAreNotCVEsHaveNoEPSS(t *testing.T) {
+	asked := 0
+	s := found{withEPSS{Client: livetest.New(t).Client(t.TempDir())}, []model.Vuln{{ID: "GHSA-aaaa-bbbb-cccc", Severity: "HIGH"}, {ID: "TEMP-0000000-1"}}, &asked}
+	res, err := advise(s).Recommend(ctx, model.Request{Family: "python", ShadowEPSS: true})
+	if err != nil || len(res.Recommendations) != 2 {
+		t.Fatalf("%v %+v", err, res)
+	}
+	for _, i := range res.Recommendations {
+		if i.Vulns.Total != 2 || i.Vulns.EPSS != nil {
+			t.Errorf("%s: %+v", i.Image, i.Vulns)
+		}
+	}
+	if asked != 0 || slices.Contains(res.Freshness.Sources, "FIRST EPSS") || strings.Contains(strings.Join(res.Warnings, " "), "EPSS") {
+		t.Errorf("asked %d times, sources %v, warnings %v", asked, res.Freshness.Sources, res.Warnings)
+	}
+}
+
+func TestEPSSIgnoresTheCaseOfAnID(t *testing.T) {
+	asked := 0
+	scores := map[string]epss.Score{"CVE-2026-1000": {CVE: "CVE-2026-1000", EPSS: 0.42, Date: "2026-12-24"}}
+	s := found{withEPSS{Client: livetest.New(t).Client(t.TempDir()), scores: scores}, []model.Vuln{{ID: "cve-2026-1000", Fixable: true}, {ID: "CVE-2026-1000"}}, &asked}
+	res, err := advise(s).Recommend(ctx, model.Request{Family: "python", Libc: "glibc", ShadowEPSS: true})
+	if err != nil || len(res.Recommendations) != 1 {
+		t.Fatalf("%v %+v", err, res)
+	}
+	if e := res.Recommendations[0].Vulns.EPSS; e == nil || e.Scored != 1 || e.Missing != 0 || e.MaxFixable != 0.42 || e.MaxUnfixed != 0.42 || e.HighRisk != 1 {
+		t.Errorf("%+v", e)
+	}
+	missing := summarizeEPSS(s.vulns, nil, map[string]bool{"CVE-2026-1000": true})
+	if missing == nil || missing.Scored != 0 || missing.Missing != 1 {
+		t.Errorf("%+v", missing)
+	}
+}

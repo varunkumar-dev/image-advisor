@@ -225,7 +225,7 @@ func Recommend(s model.Snapshot, r model.Request, asOf time.Time) (model.Result,
 	}
 	for n, i := range best {
 		rec := model.Recommendation{Scored: i, Summary: summary(i, r.Arch, s.KEV != nil), Why: why(groups[n], len(best) == 2, res.Rejected)}
-		rec.SizeMB = shownMB(i.SizeMB) // the exact size decided ties
+		rec.SizeMB = ShownMB(i.SizeMB) // the exact size decided ties
 		at := slices.IndexFunc(fit, func(f model.Image) bool { return f.Ref() == i.Image })
 		rec.DigestByArch = map[string]string{}
 		for _, a := range r.Arch {
@@ -238,7 +238,7 @@ func Recommend(s model.Snapshot, r model.Request, asOf time.Time) (model.Result,
 	rest := slices.DeleteFunc(slices.Clone(ranked), func(i model.Scored) bool { return isOneOf(i, best) })
 	rest = rest[:min(len(rest), max(0, r.MaxCandidates-len(best)))]
 	for n := range rest {
-		rest[n].SizeMB = shownMB(rest[n].SizeMB)
+		rest[n].SizeMB = ShownMB(rest[n].SizeMB)
 	}
 	n := min(2, len(rest))
 	res.RunnersUp = append(res.RunnersUp, rest[:n]...)
@@ -253,6 +253,9 @@ func glibc(i model.Scored) bool { return i.Libc == "glibc" }
 // musl also covers an image that uses musl on only some processor types.
 func musl(i model.Scored) bool { return strings.Contains(i.Libc, "musl") }
 
+// alpine also covers an image that is Alpine on only some processor types.
+func alpine(i model.Scored) bool { return strings.Contains(i.OS, "alpine") }
+
 func withLibc(ranked []model.Scored, is func(model.Scored) bool) []model.Scored {
 	return slices.DeleteFunc(slices.Clone(ranked), func(i model.Scored) bool { return !is(i) })
 }
@@ -265,11 +268,11 @@ func isOneOf(i model.Scored, list []model.Scored) bool {
 // score cannot choose between those two: Debian lists vulnerabilities that have
 // no fix and Alpine mostly does not, and whether a project works with musl is
 // not something that can be looked up. Only the first image is returned when
-// there is no such choice, or when one of the two is being attacked and a better
-// one is not.
+// there is no such choice, when it has no C library at all, or when one of the
+// two is being attacked and a better one is not.
 func recommended(ranked []model.Scored) []model.Scored {
 	g, m := slices.IndexFunc(ranked, glibc), slices.IndexFunc(ranked, musl)
-	if g < 0 || m < 0 || attacked(ranked[g]) != attacked(ranked[0]) || attacked(ranked[m]) != attacked(ranked[0]) {
+	if g < 0 || m < 0 || (g != 0 && m != 0) || attacked(ranked[g]) != attacked(ranked[0]) || attacked(ranked[m]) != attacked(ranked[0]) {
 		return []model.Scored{ranked[0]}
 	}
 	return []model.Scored{ranked[g], ranked[m]}
@@ -522,7 +525,7 @@ func reject(i model.Image, s model.Snapshot, f model.Family, r model.Request, wa
 	for _, a := range r.Arch {
 		p, _ := platform(i, a)
 		if r.MaxSizeMB > 0 && p.SizeMB > r.MaxSizeMB {
-			return "size", fmt.Sprintf("is %.1f MB on %s", shownMB(p.SizeMB), a)
+			return "size", fmt.Sprintf("is %.1f MB on %s", ShownMB(p.SizeMB), a)
 		}
 		for _, v := range p.Vulns {
 			if v.Fixable && slices.Contains(s.KEV, v.ID) {
@@ -538,7 +541,7 @@ func reject(i model.Image, s model.Snapshot, f model.Family, r model.Request, wa
 // and the lowest counts, so an image that is better on every one of them is
 // better overall.
 func score(i model.Image, s model.Snapshot, archs []string, w weights, asOf time.Time) model.Scored {
-	out := model.Scored{Image: i.Ref(), Pinned: i.Pinned(), Version: most(i.Patch, i.Version), Variant: variantName(i.Variant), OS: i.OS + " " + i.OSVersion, Libc: i.Libc, HasShell: i.HasShell, OSSupported: i.OSEOL}
+	out := model.Scored{Image: i.Ref(), Pinned: i.Pinned(), Version: most(i.Patch, i.Version), Variant: variantName(i.Variant), OS: strings.TrimSpace(i.OS + " " + i.OSVersion), Libc: i.Libc, HasShell: i.HasShell, OSSupported: i.OSEOL}
 	shared := model.Breakdown{}
 	rtSup, hasRuntimeSupport := 0.0, false
 	if c, ok := cycleOf(s.Families[i.Family], i.Version); ok {
@@ -699,9 +702,9 @@ func clamp(v float64) float64         { return max(0, min(1, v)) }
 func days(from, to time.Time) float64 { return math.Floor(to.Sub(from).Hours() / 24) }
 func round(v float64) float64         { return math.Round(v*10) / 10 }
 
-// shownMB rounds a size up, so that an image never looks smaller than a limit
+// ShownMB rounds a size up, so that an image never looks smaller than a limit
 // that it is over. The small number keeps 1.1 from becoming 1.2.
-func shownMB(v float64) float64 { return math.Ceil(v*10-1e-6) / 10 }
+func ShownMB(v float64) float64 { return math.Ceil(v*10-1e-6) / 10 }
 
 // attacked reports whether the image has a vulnerability that is being used in
 // attacks. Those with a fix were rejected earlier, so this one has none.
@@ -865,10 +868,16 @@ func why(ranked []model.Scored, byLibc bool, rejected []model.Rejected) string {
 
 // versionProblem explains a requested version that is unknown or out of support.
 func versionProblem(s model.Snapshot, r model.Request, f model.Family, asOf time.Time) string {
-	if r.Version == "" || len(s.Unsupported) > 0 {
+	if r.Version == "" || slices.ContainsFunc(s.Unsupported, func(u model.Unsupported) bool { return u.Family == r.Family }) {
 		return "" // it exists, but could not be checked
 	}
-	newest, lastEOL, over := defaultCycle(s, r.Family, asOf), "", false
+	advice := "No supported version was found to recommend instead."
+	if newest := defaultCycle(s, r.Family, asOf); newest != "" {
+		advice = "The recommended version is " + newest + "."
+	} else if slices.ContainsFunc(s.Images, func(i model.Image) bool { return i.Family == r.Family && i.Version == "" }) {
+		advice = "Docker's names for this image give no version, so leave version out."
+	}
+	lastEOL, over := "", false
 	for _, c := range f.Cycles {
 		if !inLine(r.Version, c.Name) {
 			continue
@@ -887,7 +896,7 @@ func versionProblem(s model.Snapshot, r model.Request, f model.Family, asOf time
 						fits = true
 					}
 				}
-				if i.Family == r.Family {
+				if i.Family == r.Family && i.Version != "" {
 					have = append(have, i.Version)
 				}
 			}
@@ -902,18 +911,22 @@ func versionProblem(s model.Snapshot, r model.Request, f model.Family, asOf time
 			if vague {
 				return fmt.Sprintf("Docker's names for the current %s %s images do not confirm that they hold %s. Ask for version %s to use them.", r.Family, c.Name, r.Version, c.Name)
 			}
-			slices.Sort(have)
-			return fmt.Sprintf("%s version %s is supported, but Docker publishes no image for it. Published versions: %s.", r.Family, r.Version, strings.Join(slices.Compact(have), ", "))
+			out := fmt.Sprintf("%s version %s is supported, but Docker publishes no image for it.", r.Family, r.Version)
+			if len(have) > 0 {
+				slices.Sort(have)
+				out += " Published versions: " + strings.Join(slices.Compact(have), ", ") + "."
+			}
+			return out
 		}
 		over, lastEOL = true, max(lastEOL, c.EOL)
 	}
 	if over && lastEOL == "" {
-		return fmt.Sprintf("%s version %s is out of support. The recommended version is %s.", r.Family, r.Version, newest)
+		return fmt.Sprintf("%s version %s is out of support. %s", r.Family, r.Version, advice)
 	}
 	if lastEOL == "" {
-		return fmt.Sprintf("%s version %s is not a known release line. The recommended version is %s.", r.Family, r.Version, newest)
+		return fmt.Sprintf("%s version %s is not a known release line. %s", r.Family, r.Version, advice)
 	}
-	return fmt.Sprintf("%s version %s is out of support since %s. The recommended version is %s.", r.Family, r.Version, lastEOL, newest)
+	return fmt.Sprintf("%s version %s is out of support since %s. %s", r.Family, r.Version, lastEOL, advice)
 }
 
 // variantProblem explains a variant that no image of the wanted version has.
@@ -976,7 +989,7 @@ func warnings(best, rest []model.Scored, mixed bool, r model.Request) []string {
 		}
 		return strings.Join(names, " and ")
 	}
-	if names := which(func(i model.Scored) bool { return strings.HasPrefix(i.OS, "alpine") }); names != "" {
+	if names := which(alpine); names != "" {
 		out = append(out, "Alpine mostly does not list vulnerabilities that have no fix, so "+names+" can have more than are shown. Do not compare its total or its score with those of an image on another distribution.")
 	} else if mixed {
 		out = append(out, "The compared images use different Linux distributions, and not all of them list vulnerabilities that have no fix, so the totals are not directly comparable. The scores leave those out, unless they are being used in attacks.")
@@ -991,7 +1004,7 @@ func warnings(best, rest []model.Scored, mixed bool, r model.Request) []string {
 		out = append(out, "No support end date is published for "+names+", so support scores 0. Check the project's own support policy.")
 	}
 	noLinuxDate := func(i model.Scored) bool {
-		return i.Supported != "" && i.OSSupported == "" && strings.TrimSpace(i.OS) != "scratch"
+		return i.Supported != "" && i.OSSupported == "" && i.OS != "scratch"
 	}
 	if names := which(func(i model.Scored) bool { return noLinuxDate(i) && i.Breakdown.Support == 0 }); names != "" {
 		out = append(out, "No support end date is published for the Linux distribution in "+names+", so support scores 0. Check the distribution's support policy.")
@@ -1041,7 +1054,7 @@ func report(glibc, musl model.Scored) string {
 		return fmt.Sprintf("%s has %s (%d with a fix, %d without)", i.Image, known(i.Vulns.Total), i.Vulns.Fixable, i.Vulns.Unfixed)
 	}
 	out := fmt.Sprintf("Tell the user which image you chose and why, and give the numbers for both: %s, and %s.", counts(glibc), counts(musl))
-	if strings.HasPrefix(musl.OS, "alpine") {
+	if alpine(musl) {
 		out += " Add that Alpine mostly does not list the ones without a fix, so its number can be too low."
 	}
 	return out

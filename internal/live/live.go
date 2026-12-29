@@ -250,7 +250,7 @@ type Contents struct {
 // so it is looked up once. The number in the key goes up when sbom.Parse or what
 // is kept changes, so that data saved the old way is not used.
 func (c *Client) Contents(ctx context.Context, repo, digest, arch string) (Contents, error) {
-	p, _, err := saved(ctx, c.Cache, "contents/11/"+repo+"@"+digest+"/"+arch, cache.Forever, func(ctx context.Context) (Contents, error) {
+	p, _, err := saved(ctx, c.Cache, "contents/12/"+repo+"@"+digest+"/"+arch, cache.Forever, func(ctx context.Context) (Contents, error) {
 		var p Contents
 		var err error
 		for _, m := range c.Mirrors {
@@ -269,6 +269,8 @@ func (c *Client) contents(ctx context.Context, repo, digest, arch string) (Conte
 	if err != nil {
 		return p, err
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	idx, err := remote.Index(ref, remote.WithContext(ctx))
 	if err != nil {
 		return p, err
@@ -277,7 +279,7 @@ func (c *Client) contents(ctx context.Context, repo, digest, arch string) (Conte
 	if err != nil {
 		return p, err
 	}
-	var image, record v1.Hash
+	var image v1.Hash
 	for _, m := range list.Manifests {
 		if m.Platform != nil && m.Platform.OS == "linux" && m.Platform.Architecture == arch {
 			image = m.Digest
@@ -287,11 +289,7 @@ func (c *Client) contents(ctx context.Context, repo, digest, arch string) (Conte
 	if image.Hex == "" {
 		return p, fmt.Errorf("no %s build", arch)
 	}
-	for _, m := range list.Manifests {
-		if m.Annotations["vnd.docker.reference.digest"] == image.String() {
-			record = m.Digest
-		}
-	}
+	records := recordsOf(list.Manifests, image)
 
 	// The list is read alongside the image's own details, to save time.
 	var doc []byte
@@ -299,9 +297,12 @@ func (c *Client) contents(ctx context.Context, repo, digest, arch string) (Conte
 	docRead := make(chan struct{})
 	go func() {
 		defer close(docRead)
-		if record.Hex != "" {
-			doc, docErr = published(idx, record, image)
-		}
+		doc, docErr = firstPublished(idx, records, image)
+	}()
+	// Nothing goes on reading after an error, when the next mirror is tried.
+	defer func() {
+		cancel()
+		<-docRead
 	}()
 
 	im, err := idx.Image(image)
@@ -332,6 +333,34 @@ func (c *Client) contents(ctx context.Context, repo, digest, arch string) (Conte
 	}
 	p.Contents, err = sbom.Parse(doc)
 	return p, err
+}
+
+// recordsOf returns the manifests with facts about an image, such as its contents
+// list. An image can have several, and the ones marked as such come first.
+func recordsOf(manifests []v1.Descriptor, image v1.Hash) []v1.Hash {
+	var marked, others []v1.Hash
+	for _, m := range manifests {
+		switch {
+		case m.Annotations["vnd.docker.reference.digest"] != image.String():
+		case m.Annotations["vnd.docker.reference.type"] == "attestation-manifest":
+			marked = append(marked, m.Digest)
+		default:
+			others = append(others, m.Digest)
+		}
+	}
+	return append(marked, others...)
+}
+
+// firstPublished returns the first contents list among the records of an image, or
+// nil when none has one. It stops at a record that cannot be read, so that a bad
+// connection never decides which list is used.
+func firstPublished(idx v1.ImageIndex, records []v1.Hash, image v1.Hash) ([]byte, error) {
+	for _, r := range records {
+		if doc, err := published(idx, r, image); err != nil || doc != nil {
+			return doc, err
+		}
+	}
+	return nil, nil
 }
 
 // published returns the contents list Docker attached to an image, or nil when

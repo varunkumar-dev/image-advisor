@@ -358,21 +358,23 @@ func upstreamName(u packageurl.PackageURL) string {
 // installedSystemPackage identifies one installed Linux package by its binary
 // name and version, rather than the source/Pro lookup entries used for OSV.
 func installedSystemPackage(eco string, u packageurl.PackageURL) model.Package {
-	version := u.Version
-	if e := u.Qualifiers.Map()["epoch"]; e != "" && e != "0" && !strings.HasPrefix(version, e+":") {
-		version = e + ":" + version
+	return model.Package{Ecosystem: eco, Name: u.Name, Version: withEpoch(u)}
+}
+
+// withEpoch is the version of a Linux package with its epoch in front. Some lists
+// give the epoch separately, some in the version and some in both.
+func withEpoch(u packageurl.PackageURL) string {
+	if e := u.Qualifiers.Map()["epoch"]; e != "" && e != "0" && !strings.HasPrefix(u.Version, e+":") {
+		return e + ":" + u.Version
 	}
-	return model.Package{Ecosystem: eco, Name: u.Name, Version: version}
+	return u.Version
 }
 
 // systemPackages names a package the way OSV does: by its source package, and
 // for RPM distributions by its own name as well.
 func systemPackages(eco string, u packageurl.PackageURL) []model.Package {
 	q := u.Qualifiers.Map()
-	name, version := u.Name, u.Version
-	if e := q["epoch"]; e != "" && e != "0" {
-		version = e + ":" + version
-	}
+	name, version := u.Name, withEpoch(u)
 	src, srcVersion, _ := strings.Cut(q["upstream"], "@")
 	if src == "" && ubuntuWrapper.MatchString(name+"@"+version) {
 		return nil

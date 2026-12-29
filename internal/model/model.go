@@ -135,8 +135,8 @@ type Result struct {
 	// HowToChoose is set when there are two recommendations.
 	HowToChoose string `json:"how_to_choose,omitempty"`
 	// Recommendations has the best image with glibc and the best one with musl,
-	// in that order, when both are on offer. Otherwise it has the best image, or
-	// nothing when none fits.
+	// in that order, when both are on offer. Otherwise, or when an image without a
+	// C library is ahead of both, it has the best image. It is empty when none fits.
 	Recommendations []Recommendation `json:"recommendations"`
 	RunnersUp       []Scored         `json:"runners_up"`
 	OtherCompared   []Scored         `json:"other_compared"`

@@ -87,7 +87,7 @@ var (
 	afterOwn = regexp.MustCompile(`^\d+\.\d+-(\d+(?:\.\d+){2,})(?:-|$)`)
 	digits   = regexp.MustCompile(`^\d+(\.\d+)*$`)
 	// Words in a tag that name the distribution rather than a different product.
-	distro = regexp.MustCompile(`^(alpine|debian|ubuntu|fedora|centos|rocky(linux)?|alma(linux)?|oracle(linux)?|ol|ubi|al|amazonlinux|photon|wolfi|windowsservercore|nanoserver|ltsc|sid|forky|trixie|bookworm|bullseye|buster|resolute|questing|plucky|noble|jammy|focal)[\d.]*$`)
+	distro = regexp.MustCompile(`^(alpine|debian|ubuntu|fedora|centos|rocky(linux)?|alma(linux)?|oracle(linux)?|ol|ubi|al|amazonlinux|photon|wolfi|windowsservercore|nanoserver|ltsc|sid|forky|trixie|bookworm|bullseye|buster|stonking|resolute|questing|plucky|noble|jammy|focal)[\d.]*$`)
 	small  = regexp.MustCompile(`^(slim|minimal|alpine[\d.]*)$`)
 )
 
@@ -128,7 +128,7 @@ func WithoutDistribution(name string) string {
 var systems = map[string]*regexp.Regexp{
 	"alpine":    regexp.MustCompile(`^alpine[\d.]*$`),
 	"debian":    regexp.MustCompile(`^(debian[\d.]*|forky|trixie|bookworm|bullseye|buster)$`),
-	"ubuntu":    regexp.MustCompile(`^(ubuntu[\d.]*|resolute|questing|plucky|noble|jammy|focal)$`),
+	"ubuntu":    regexp.MustCompile(`^(ubuntu[\d.]*|stonking|resolute|questing|plucky|noble|jammy|focal)$`),
 	"rocky":     regexp.MustCompile(`^rocky(linux)?[\d.]*$`),
 	"almalinux": regexp.MustCompile(`^alma(linux)?[\d.]*$`),
 }

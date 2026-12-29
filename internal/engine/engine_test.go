@@ -237,6 +237,8 @@ func TestOneRecommendationForEachLibc(t *testing.T) {
 		{"glibc was asked for", []model.Image{alpine("alpine", 20), debian("slim", 40)}, model.Request{Libc: "glibc"}, []string{"slim"}, nil, one},
 		{"alpine was asked for", []model.Image{alpine("alpine", 20), debian("slim", 40)}, model.Request{OS: "alpine"}, []string{"alpine"}, nil, one},
 		{"no C library at all", []model.Image{alpine("alpine", 20), scratch}, model.Request{}, []string{"scratch"}, []string{"alpine"}, one},
+		{"no C library, ahead of one of each", []model.Image{scratch, debian("slim", 40), alpine("alpine", 20)}, model.Request{}, []string{"scratch"}, []string{"alpine", "slim"}, one},
+		{"no C library, behind the best one", []model.Image{small("scratch", func(i *model.Image) { i.OS, i.Libc, i.Platforms[0].SizeMB = "scratch", "none", 60 }), debian("slim", 40), alpine("alpine", 900)}, model.Request{}, []string{"slim", "alpine"}, []string{"scratch"}, "Use python:alpine if"},
 		{"glibc is attacked", []model.Image{alpine("alpine", 900), attacked(debian("slim", 10))}, model.Request{}, []string{"alpine"}, []string{"slim"}, one},
 		{"musl is attacked", []model.Image{attacked(alpine("alpine", 10)), debian("slim", 900)}, model.Request{}, []string{"slim"}, []string{"alpine"}, one},
 		{"a clean one goes first", []model.Image{alpine("alpine", 20), attacked(debian("slim", 10)), debian("full", 900)}, model.Request{}, []string{"full", "alpine"}, []string{"slim"}, "use python:full, which has glibc"},
@@ -319,8 +321,9 @@ func TestBothRecommendationsAreReported(t *testing.T) {
 	}
 	const both = "Tell the user which image you chose and why, and give the numbers for both: python:slim has 3 known vulnerabilities (1 with a fix, 2 without), and python:other has 1 known vulnerability (1 with a fix, 0 without)."
 	for system, want := range map[string]string{
-		"alpine": both + " Add that Alpine mostly does not list the ones without a fix, so its number can be too low.",
-		"void":   both,
+		"alpine":               both + " Add that Alpine mostly does not list the ones without a fix, so its number can be too low.",
+		"almalinux and alpine": both + " Add that Alpine mostly does not list the ones without a fix, so its number can be too low.",
+		"void":                 both,
 	} {
 		steps := run(t, snap(slim, musl(system)), model.Request{}).NextSteps
 		if got := steps[len(steps)-1]; got != want {
@@ -470,6 +473,49 @@ func TestVersionMessages(t *testing.T) {
 	}
 	if m := run(t, s, model.Request{Version: "9.9"}).Message; !strings.Contains(m, "not a known release line") {
 		t.Fatal(m)
+	}
+}
+
+// A sentence never ends in a version that is not there.
+func TestVersionMessagesWithoutARecommendedVersion(t *testing.T) {
+	const none = " No supported version was found to recommend instead."
+	cycles := func(c ...model.Cycle) model.Family { return model.Family{Repo: "python", Cycles: c} }
+	unnamed := small("latest", func(i *model.Image) { i.Version = "" })
+	for _, c := range []struct {
+		name   string
+		family model.Family
+		images []model.Image
+		want   string
+	}{
+		{"ended with a date", cycles(model.Cycle{Name: "3.8", EOL: "2024-10-07"}), nil, "python version 3.8 is out of support since 2024-10-07." + none},
+		{"ended without a date", cycles(model.Cycle{Name: "3.8", Ended: true}), nil, "python version 3.8 is out of support." + none},
+		{"unknown", cycles(), nil, "python version 3.8 is not a known release line." + none},
+		{"no versions at all", cycles(), []model.Image{unnamed}, "python version 3.8 is not a known release line. Docker's names for this image give no version, so leave version out."},
+		{"supported but not published", cycles(model.Cycle{Name: "3.8", EOL: "2030-10-07"}), nil, "python version 3.8 is supported, but Docker publishes no image for it."},
+	} {
+		s := snap(c.images...)
+		s.Families["python"] = c.family
+		if got := run(t, s, model.Request{Version: "3.8"}).Message; got != c.want {
+			t.Errorf("%s: %q", c.name, got)
+		}
+	}
+}
+
+// An image of another family that could not be checked explains nothing here.
+func TestVersionMessageIgnoresOtherFamilies(t *testing.T) {
+	for family, want := range map[string]string{"redis": "out of support since 2024-10-07", "python": "cannot be checked"} {
+		s := snap()
+		s.Unsupported = []model.Unsupported{{Family: family, Image: family + ":x", Reason: "no packages"}}
+		if got := run(t, s, model.Request{Version: "3.8"}).Message; !strings.Contains(got, want) {
+			t.Errorf("%s: %q", family, got)
+		}
+	}
+}
+
+func TestScratchHasNoVersionInItsName(t *testing.T) {
+	res := run(t, snap(small("x", func(i *model.Image) { i.OS, i.OSVersion, i.Libc = "scratch", "", "none" })), model.Request{})
+	if len(res.Recommendations) != 1 || res.Recommendations[0].OS != "scratch" {
+		t.Fatalf("%+v", res.Recommendations)
 	}
 }
 
@@ -676,7 +722,7 @@ func TestSizeLimitIsExact(t *testing.T) {
 	if res := try(size - 1e-6); len(res.Recommendations) > 0 || res.Rejected[0].Reason != "is 40.1 MB on arm64" {
 		t.Errorf("over the limit: %+v", res)
 	}
-	if got := shownMB(1.1); got != 1.1 {
+	if got := ShownMB(1.1); got != 1.1 {
 		t.Errorf("1.1 is shown as %v", got)
 	}
 }
@@ -719,12 +765,17 @@ func TestMuslAdvice(t *testing.T) {
 func TestAlpineTotalsAreExplained(t *testing.T) {
 	alpine := small("alpine", func(i *model.Image) { i.OS, i.OSVersion, i.Libc = "alpine", "3.25", "musl" })
 	ubuntu := small("ubuntu", func(i *model.Image) { i.OS = "ubuntu" })
+	partly := small("alpine", func(i *model.Image) {
+		i.OS, i.OSVersion, i.Libc = "almalinux and alpine", "10 and 3.25", "glibc and musl"
+	})
 	const listed, mixed = "so python:alpine can have more than are shown", "not directly comparable"
 	for _, c := range []struct {
 		images []model.Image
 		want   string
 	}{
 		{[]model.Image{alpine}, listed},
+		{[]model.Image{partly}, listed},
+		{[]model.Image{partly, small("slim", nil)}, listed},
 		{[]model.Image{alpine, small("slim", nil)}, listed},
 		{[]model.Image{ubuntu, small("slim", nil)}, mixed},
 		{[]model.Image{small("slim", nil)}, ""},

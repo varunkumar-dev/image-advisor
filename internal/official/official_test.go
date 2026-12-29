@@ -131,6 +131,14 @@ func TestSelectNamesPatchAndAlternatives(t *testing.T) {
 	}
 }
 
+// Ubuntu 26.10 is the newest release with builds in Docker's list.
+func TestNewestUbuntuIsADistribution(t *testing.T) {
+	check(t, []string{Distribution("6.4-stonking"), WithoutDistribution("jre-stonking"), WithoutDistribution("stonking")}, []string{"ubuntu", "jre", ""})
+	imgs, _, _ := Select("swift", []Build{b("6.4.4", "6.4", "6.4-resolute", "latest"), b("6.4.4-stonking", "6.4-stonking")}, []model.Cycle{{Name: "6.4"}}, today)
+	check(t, tags(imgs), []string{"6.4|6.4|"})
+	check(t, tags(imgs[0].Alternatives), []string{"6.4-stonking|6.4|"})
+}
+
 func TestJavaUpdateIsRead(t *testing.T) {
 	for tag, want := range map[string]string{
 		"8u514-b01-jdk": "8.0.514", "8u514": "8.0.514", "8.98-8.0.514-jdk-almalinux10": "8.0.514", "17.70-17.0.21.1-jre": "17.0.21.1",

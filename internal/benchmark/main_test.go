@@ -3,12 +3,15 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/varunkumar-dev/image-advisor/internal/epss"
+	"github.com/varunkumar-dev/image-advisor/internal/live"
 	"github.com/varunkumar-dev/image-advisor/internal/model"
+	"github.com/varunkumar-dev/image-advisor/internal/sbom"
 )
 
 func TestParseGrypeAndCompare(t *testing.T) {
@@ -194,10 +197,11 @@ func TestRenderMarkdownScannerErrorAndIncompleteFamily(t *testing.T) {
 	if picks[0].Family != "python" || picks[0].Incomplete == "" || picks[0].CurrentPick != "" {
 		t.Fatalf("partial family should be marked incomplete without a pick: %+v", picks[0])
 	}
-	for n, libc := range []string{"glibc", "musl"} {
-		if p := picks[1+n]; p.Family != "nginx" || p.Libc != libc || p.Incomplete != "" || p.CurrentPick == "" || p.GrypeIncomplete == "" || p.GrypeFixablePick != "" {
-			t.Fatalf("partial grype family should keep a pick for %s and mark grype incomplete: %+v", libc, p)
-		}
+	if p := picks[1]; p.Family != "nginx" || p.Libc != "glibc" || p.Incomplete != "" || p.CurrentPick == "" || p.GrypeIncomplete != "" || p.GrypeFixablePick != "nginx:1.31" {
+		t.Fatalf("a failed grype scan of the musl image should not matter for glibc: %+v", p)
+	}
+	if p := picks[2]; p.Family != "nginx" || p.Libc != "musl" || p.Incomplete != "" || p.CurrentPick == "" || p.GrypeIncomplete == "" || p.GrypeFixablePick != "" {
+		t.Fatalf("a failed grype scan should keep the current pick and mark grype incomplete: %+v", p)
 	}
 	if picks[3].Family != "golang" || picks[3].Incomplete != "mixed versions, architectures in corpus" || picks[3].CurrentPick != "" {
 		t.Fatalf("mixed family should be marked incomplete instead of dropped: %+v", picks[3])
@@ -222,11 +226,54 @@ func TestRenderMarkdownScannerErrorAndIncompleteFamily(t *testing.T) {
 	if !strings.Contains(md, "| `python` | - | incomplete (1 of 2 images failed lookup) |") {
 		t.Fatalf("missing incomplete family row:\n%s", md)
 	}
-	if !strings.Contains(md, "incomplete (1 of 2 images failed grype scan)") {
+	if !strings.Contains(md, "incomplete (1 of 1 images failed grype scan)") {
 		t.Fatalf("missing incomplete grype column:\n%s", md)
 	}
 	if !strings.Contains(md, "| `golang` | - | incomplete (mixed versions, architectures in corpus) |") {
 		t.Fatalf("missing mixed family row:\n%s", md)
+	}
+}
+
+// The sizes are the ones that image-advisor itself shows.
+func TestSizesMatchTheAnswer(t *testing.T) {
+	for size, want := range map[float64]string{44.512345: "44.6", 419.912345: "420.0", 44.6: "44.6", 40: "40.0"} {
+		r := ImageReport{Image: "python:x"}
+		r.describe(live.Contents{Platform: model.Platform{SizeMB: size}, Contents: sbom.Contents{OS: "debian", OSVersion: "13", Libc: "glibc", PackageCount: 2}},
+			[]model.Vuln{{ID: "CVE-2026-1001", Severity: "HIGH"}, {ID: "TEMP-0000000-1", Fixable: true}})
+		if r.OS != "debian" || r.PackageCount != 2 || r.OSVTotal != 2 || r.OSVPermanent != 1 || r.OSVFixable != 1 || r.OSVUnfixedCH != 1 {
+			t.Fatalf("%+v", r)
+		}
+		if md := renderMarkdown(Report{Images: []ImageReport{r}}); !strings.Contains(md, "| `python:x` | debian 13 | "+want+" |") {
+			t.Errorf("%v MB:\n%s", size, md)
+		}
+	}
+}
+
+// Images are only compared within one C library, or among those without any.
+func TestFamilyPicksForEachLibc(t *testing.T) {
+	asOf := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+	item := func(tag, system, libc string, size float64, scanned bool) rawItem {
+		it := rawItem{pinned: PinnedImage{Family: "nats", Repo: "nats", Tag: tag, Version: "2.14", Arch: "amd64"}, scanned: map[string][]Finding{},
+			img: model.Image{Family: "nats", Repo: "nats", Tag: tag, Version: "2.14", Digest: "sha256:" + tag, OS: system, OSEOL: "2030-06-30", Libc: libc, Publisher: "official",
+				Platforms: []model.Platform{{Arch: "amd64", Digest: "sha256:p-" + tag, OS: system, OSEOL: "2030-06-30", SizeMB: size, Created: "2026-12-25"}}}}
+		if scanned {
+			it.scanned["grype"] = []Finding{}
+		}
+		return it
+	}
+	group := []rawItem{item("2.14", "scratch", "none", 20, true), item("2.14-alpine", "alpine", "musl", 30, false), item("2.14-alpine-slim", "alpine", "musl", 20, true),
+		item("2.14-trixie", "debian", "glibc", 90, true), item("2.14-slim", "debian", "glibc", 40, true)}
+	picks := buildFamilyPicks([]string{"nats"}, map[string][]rawItem{"nats": group}, []string{"grype"}, map[string][]model.Cycle{"nats": {{Name: "2.14", EOL: "2030-01-01"}}}, nil, nil, "2026-12-28T00:00:00Z", asOf)
+	var got []string
+	for _, p := range picks {
+		got = append(got, strings.Join([]string{p.Libc, p.CurrentPick, p.GrypeFixablePick, p.GrypeIncomplete}, "|"))
+	}
+	want := []string{"glibc|nats:2.14-slim|nats:2.14-slim|", "musl|nats:2.14-alpine-slim||1 of 2 images failed grype scan", "none|nats:2.14|nats:2.14|"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("\n got %q\nwant %q", got, want)
+	}
+	if md := renderMarkdown(Report{Families: picks}); !strings.Contains(md, "| `nats` | none | `nats:2.14` (") {
+		t.Errorf("no row for the image without a C library:\n%s", md)
 	}
 }
 
