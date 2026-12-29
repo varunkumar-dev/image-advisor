@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/varunkumar-dev/image-advisor/main/docs/images/icon.png" alt="" width="96">
+
 # image-advisor
 
 [![Checks](https://github.com/varunkumar-dev/image-advisor/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/varunkumar-dev/image-advisor/actions/workflows/checks.yml)
