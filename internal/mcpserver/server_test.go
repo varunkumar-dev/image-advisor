@@ -72,6 +72,14 @@ func TestAnswerIsSentOnce(t *testing.T) {
 	}
 }
 
+// Most projects do not use digests, so an agent only adds one that is wanted.
+func TestAgentUsesThePlainName(t *testing.T) {
+	s := connect(t)
+	if got := s.InitializeResult().Instructions; !strings.Contains(got, "Use pinned, which adds a digest, only if the project already pins its images that way or the user asks for it.") {
+		t.Errorf("instructions %q", got)
+	}
+}
+
 // The user decides about an update, so the agent has to ask.
 func TestAgentAsksBeforeAnUpdate(t *testing.T) {
 	for _, notice := range []string{"", "image-advisor 9.0.0 is available."} {

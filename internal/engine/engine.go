@@ -226,12 +226,6 @@ func Recommend(s model.Snapshot, r model.Request, asOf time.Time) (model.Result,
 	for n, i := range best {
 		rec := model.Recommendation{Scored: i, Summary: summary(i, r.Arch, s.KEV != nil), Why: why(groups[n], len(best) == 2, res.Rejected)}
 		rec.SizeMB = ShownMB(i.SizeMB) // the exact size decided ties
-		at := slices.IndexFunc(fit, func(f model.Image) bool { return f.Ref() == i.Image })
-		rec.DigestByArch = map[string]string{}
-		for _, a := range r.Arch {
-			p, _ := platform(fit[at], a)
-			rec.DigestByArch[a] = p.Digest
-		}
 		res.Recommendations = append(res.Recommendations, rec)
 	}
 	// Recommendations are always shown. MaxCandidates limits the rest.
@@ -1025,23 +1019,31 @@ func warnings(best, rest []model.Scored, mixed bool, r model.Request) []string {
 	return out
 }
 
+// usePinned says when a digest is wanted. Few projects use them, and one that
+// nobody updates keeps the project on an old build without its security fixes.
+const usePinned = " Use its pinned name, which adds the digest, only if the project already pins images that way or the user asks for it."
+
+// checkedBuild is what the user has to know about a name without a digest.
+const checkedBuild = "the numbers are for the build that was checked, and the same name can point to a newer build later."
+
 // nextSteps needs every ranked image, because the best fallback can be one that
 // MaxCandidates leaves out of the answer.
 func nextSteps(best []model.Scored, groups [][]model.Scored, shown []model.Scored) []string {
 	if len(best) == 1 {
 		return append([]string{
-			"Use this exact line in the Dockerfile: FROM " + best[0].Pinned,
+			"Use " + best[0].Image + " in the FROM line of the Dockerfile." + usePinned,
 			"Build the application and run its tests on this image.",
-		}, fallback("If the build or tests fail because of the image, ", groups[0], shown, "image compared that fits")...)
+		}, append(fallback("If the build or tests fail because of the image, ", groups[0], shown, "image compared that fits"),
+			"Tell the user that "+checkedBuild)...)
 	}
 	out := []string{
-		"Choose one of the two recommendations with how_to_choose, and use its pinned name in the FROM line of the Dockerfile.",
+		fmt.Sprintf("Choose one of the two recommendations with how_to_choose. If you are unsure, start with %s. Use the name in image in the FROM line of the Dockerfile.", best[0].Image) + usePinned,
 		"Build the application and run its tests on that image.",
 	}
 	if attacked(best[0]) { // then so is the other one
 		out = append(out, "If the build or tests fail because of the image, ask the user what to do. "+noneSafe("image compared that fits"))
 	} else {
-		out = append(out, fmt.Sprintf("If the build or tests fail on %s because of the image, use %s instead.", best[1].Image, best[0].Image))
+		out = append(out, fmt.Sprintf("If you chose %s and the build or tests fail because of the image, use %s instead.", best[1].Image, best[0].Image))
 		out = append(out, fallback("If they fail on "+best[0].Image+" because of the image, ", groups[0], shown, "glibc image compared")...)
 	}
 	return append(out, report(best[0], best[1]))
@@ -1057,7 +1059,7 @@ func report(glibc, musl model.Scored) string {
 	if alpine(musl) {
 		out += " Add that Alpine mostly does not list the ones without a fix, so its number can be too low."
 	}
-	return out
+	return out + " Add that " + checkedBuild
 }
 
 func noneSafe(others string) string {
@@ -1074,9 +1076,9 @@ func fallback(failed string, ranked, shown []model.Scored, others string) []stri
 		if attacked(i) {
 			continue
 		}
-		step := failed + "try the next one: " + i.Pinned
+		step := failed + "try the next one: " + i.Image
 		if !isOneOf(i, shown) {
-			step += fmt.Sprintf(" (it scored %.1f, and max_candidates left it out of this answer)", i.Score)
+			step += fmt.Sprintf(" (it scored %.1f, and max_candidates left it out of this answer; its pinned name is %s)", i.Score, i.Pinned)
 		}
 		return []string{step}
 	}

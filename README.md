@@ -1,35 +1,43 @@
 # image-advisor
 
+[![Checks](https://github.com/varunkumar-dev/image-advisor/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/varunkumar-dev/image-advisor/actions/workflows/checks.yml)
+[![Release](https://img.shields.io/github/v/release/varunkumar-dev/image-advisor)](https://github.com/varunkumar-dev/image-advisor/releases/latest)
+[![Go](https://img.shields.io/github/go-mod/go-version/varunkumar-dev/image-advisor)](go.mod)
+[![Licence](https://img.shields.io/github/license/varunkumar-dev/image-advisor)](LICENSE)
+[![image-advisor on Glama](https://glama.ai/mcp/servers/varunkumar-dev/image-advisor/badges/score.svg)](https://glama.ai/mcp/servers/varunkumar-dev/image-advisor)
+
 Ask an AI model for a Dockerfile and it picks the base image from memory. It can't know which tags were rebuilt last week, which are out of support, or which picked up a critical vulnerability this morning.
 
-image-advisor fixes that. It's a small program that AI coding agents such as Claude Code, Codex and Cursor can call to ask "which image should I use?". It looks up the current facts, compares the options and answers with the best glibc image (such as Debian or Ubuntu) and the best Alpine one, each pinned to an exact build:
+image-advisor fixes that. It's a small program that AI coding agents such as Claude Code, Codex and Cursor can call to ask "which image should I use?". It looks up the current facts, compares the options and answers with the best glibc image (such as Debian or Ubuntu) and the best Alpine one, with the evidence for each:
 
 ```
 $ image-advisor recommend --family python
 
-FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
+FROM python:3.15-slim
 
 python:3.15-slim is the only glibc image compared that fits the request and has no vulnerability that is being used in attacks.
-python:3.15-slim (amd64) has 124 known vulnerabilities. 3 can be fixed by an update, including 1 critical or high. 26 critical or high have no fix yet. None are known to be used in attacks.
+python:3.15-slim (amd64) has 126 known vulnerabilities. 3 can be fixed by an update, including 1 critical or high. 26 critical or high have no fix yet. None are known to be used in attacks.
+The exact build that was checked: python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 
-FROM python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
+FROM python:3.15-alpine
 
 python:3.15-alpine is the only musl image compared that fits the request.
 python:3.15-alpine (amd64) has 8 known vulnerabilities. 8 can be fixed by an update, including 3 critical or high. None are known to be used in attacks.
+The exact build that was checked: python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
 
 How to choose: Use python:3.15-alpine if everything the project installs works with musl, the C library in Alpine. If not, or if you are unsure, use python:3.15-slim, which has glibc. Do not choose by the vulnerability totals alone.
 
-Checked for amd64. The digest can cover other processor types, which were not checked.
+Checked for amd64. The image can cover other processor types, which were not checked.
 
 IMAGE                               SCORE   SIZE MB   VULNS  FIXABLE  NO FIX     REBUILT  SUPPORTED UNTIL  LINUX UNTIL
-python:3.15-slim                     91.7      44.6     124        3     121  2026-12-19  2031-10-31       2030-06-30
+python:3.15-slim                     91.7      44.6     126        3     123  2026-12-19  2031-10-31       2030-06-30
 python:3.15-alpine                   86.6      20.0       8        8       0  2026-12-16  2031-10-31       2028-11-01
-python:3.15                          60.1     420.0     589       16     573  2026-12-19  2031-10-31       2030-06-30
+python:3.15                          60.1     420.0     624       16     608  2026-12-19  2031-10-31       2030-06-30
 Warning: Alpine mostly does not list vulnerabilities that have no fix, so python:3.15-alpine can have more than are shown. Do not compare its total or its score with those of an image on another distribution.
 Warning: python:3.15 was compared but is not a safe fallback. It contains a known-exploited vulnerability with no fix yet: CVE-2026-123158.
-Next: Build the application and run its tests on that image. If the build or tests fail on python:3.15-alpine because of the image, use python:3.15-slim instead. If they fail on python:3.15-slim because of the image, ask the user what to do. Every other glibc image compared contains a vulnerability that is being used in attacks and has no fix yet. Tell the user which image you chose and why, and give the numbers for both: python:3.15-slim has 124 known vulnerabilities (3 with a fix, 121 without), and python:3.15-alpine has 8 known vulnerabilities (8 with a fix, 0 without). Add that Alpine mostly does not list the ones without a fix, so its number can be too low.
+Next: Build the application and run its tests on that image. If you chose python:3.15-alpine and the build or tests fail because of the image, use python:3.15-slim instead. If they fail on python:3.15-slim because of the image, ask the user what to do. Every other glibc image compared contains a vulnerability that is being used in attacks and has no fix yet. Tell the user which image you chose and why, and give the numbers for both: python:3.15-slim has 126 known vulnerabilities (3 with a fix, 123 without), and python:3.15-alpine has 8 known vulnerabilities (8 with a fix, 0 without). Add that Alpine mostly does not list the ones without a fix, so its number can be too low. Add that the numbers are for the build that was checked, and the same name can point to a newer build later.
 
-Checked 2026-12-29T00:38:53Z. Oldest data used: 2026-12-28T19:43:28Z.
+Checked 2026-12-29T15:54:06Z. Oldest data used: 2026-12-28T19:43:29Z.
 ```
 
 Fixed rules rank the images, not the AI, so the same facts always give the same answer. The one thing left to the AI is whether your project works on Alpine, because it can see your project and this tool can't. When there's no such choice, you get one image. It runs on your computer and needs no account or API key.
@@ -148,11 +156,17 @@ Most other MCP clients, including Claude Desktop, take a configuration like this
 
 Then ask for what you need, such as "write a Dockerfile for this project". The model calls a tool named `recommend_image`, fills in the options from your project and uses an image from the answer. If there are two, the answer tells it how to choose.
 
+### Plain names or digests
+
+The model is told to write the plain name, such as `python:3.15-slim`. Docker keeps improving the image behind that name, so you get its security fixes when you build with `docker build --pull`. The numbers in the answer are for the build that was checked, and a newer one can differ.
+
+If your project already pins its images by digest, or you ask for it, the model is told to use the longer name instead. It's `pinned` in the answer, and looks like `python:3.15-slim@sha256:0f67…`. That always gives you the build that was checked, on every processor type the image supports. It also gets no security fixes until someone changes the digest, so let a tool such as Dependabot or Renovate do that.
+
 ### How much context it uses
 
-Very little. There's only one tool, and its description and options, with the instructions, are about 3,600 characters, or roughly 1,000 tokens.
+Very little. There's only one tool, and its description and options, with the instructions, are about 3,800 characters, or roughly 1,000 tokens.
 
-A typical answer is another 2,500 to 4,300 characters. The one for `python` took about 2,000 tokens in Claude Code and 1,400 in Codex. One for two processor types is up to about 5,300 characters. The answer is sent once, as text that holds JSON. It gives vulnerability counts, not the full list, and names only the ones being used in attacks. So `python:3.13`, with hundreds of vulnerabilities, takes no more room than a clean image.
+A typical answer is another 2,500 to 4,400 characters. The one for `python` took about 2,000 tokens in Claude Code and 1,400 in Codex. One for two processor types is up to about 5,300 characters. The answer is sent once, as text that holds JSON. It gives vulnerability counts, not the full list, and names only the ones being used in attacks. So `python:3.13`, with hundreds of vulnerabilities, takes no more room than a clean image.
 
 ## Use it from the command line
 
@@ -200,7 +214,7 @@ The exit code tells a script what happened: `0` for a recommendation, `2` when n
 
 **Don't use `0` as permission to deploy.** It only says that there's a recommendation. That can be an image with a vulnerability that's being used in attacks, if nothing better was found, or one chosen from data that's up to 7 days old, or without the images that couldn't be checked. The answer says so each time. In a script, read `known_exploited`, `rejected`, `freshness` and `warnings` from the `--json` answer, and let a person review the change.
 
-The `--json` answer has one or two `recommendations`, `how_to_choose` when there are two, up to two runners-up, the score for each category, every rejected image with the reason, any warnings, and how old the data is. For each image it gives the number of known vulnerabilities, how many have a fix, how many don't, and how many of each are critical or high.
+The `--json` answer has one or two `recommendations`, `how_to_choose` when there are two, up to two runners-up, the score for each category, every rejected image with the reason, any warnings, and how old the data is. For each image it gives the plain name (`image`), the name with its digest (`pinned`), the number of known vulnerabilities, how many have a fix, how many don't, and how many of each are critical or high.
 
 ## How it chooses
 
@@ -212,7 +226,7 @@ First it throws out images that can't be right:
 - Docker lists them as deprecated. The answer names the official replacements.
 - Their contents can't be checked. The answer says so and never shows them as clean.
 
-With several processor types, all of them have to pass. Each gets a score of its own, and the lowest one counts. The full answer gives the scores and the vulnerability counts for each, and names the one that set the score. The size shown is that of the largest build, and the rebuild date that of the oldest. The rebuild date and the end of Linux support are unknown if they are for any of them. The digest can cover processor types you didn't ask about, and those are not checked. The answer says which ones were, and the full one gives the digest of each build.
+With several processor types, all of them have to pass. Each gets a score of its own, and the lowest one counts. The full answer gives the scores and the vulnerability counts for each, and names the one that set the score. The size shown is that of the largest build, and the rebuild date that of the oldest. The rebuild date and the end of Linux support are unknown if they are for any of them. An image can cover processor types you didn't ask about, and those are not checked. The answer says which ones were.
 
 The main counts cover all of them, with each vulnerability counted once. One that has a fix for only some of the packages or processor types it affects counts as fixable, and the answer says so. If it's critical or high where it has no fix, it counts as unfixed among the critical and high ones.
 

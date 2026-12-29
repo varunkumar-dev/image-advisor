@@ -78,13 +78,13 @@ func TestTextAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The first line can be pasted into a Dockerfile as it is.
-	if !regexp.MustCompile(`^FROM python:3\.13-slim@sha256:[0-9a-f]{64}\n\npython:3\.13-slim .+\.\npython:3\.13-slim \(amd64\) has .+\.\nChecked for amd64\. .+\.\n\nIMAGE `).MatchString(out) {
+	if !regexp.MustCompile(`^FROM python:3\.13-slim\n\npython:3\.13-slim .+\.\npython:3\.13-slim \(amd64\) has .+\.\nThe exact build that was checked: python:3\.13-slim@sha256:[0-9a-f]{64}\nChecked for amd64\. .+\.\n\nIMAGE `).MatchString(out) {
 		t.Errorf("unexpected layout:\n%s", out)
 	}
-	if !strings.Contains(out, "\nNext: Build the application and run its tests on this image.\n") {
+	if !strings.Contains(out, "\nNext: Build the application and run its tests on this image. Tell the user that the numbers are for the build that was checked, ") {
 		t.Errorf("no next steps:\n%s", out)
 	}
-	if js, err := cli(t, append(args, "--json")...); err != nil || !strings.Contains(js, `"why": "python:3.13-slim is`) || !strings.Contains(js, `"os_supported_until": "2099-06-30"`) || !regexp.MustCompile(`"digest_by_arch": \{\s+"amd64": "sha256:[0-9a-f]{64}"\s+\}`).MatchString(js) {
+	if js, err := cli(t, append(args, "--json")...); err != nil || !strings.Contains(js, `"why": "python:3.13-slim is`) || !strings.Contains(js, `"os_supported_until": "2099-06-30"`) || !regexp.MustCompile(`"pinned": "python:3\.13-slim@sha256:[0-9a-f]{64}"`).MatchString(js) {
 		t.Errorf("%v\n%s", err, js)
 	}
 }
@@ -95,11 +95,11 @@ func TestTextAnswerWithTwoRecommendations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const image = `FROM python:3\.13-%[1]s@sha256:[0-9a-f]{64}\n\npython:3\.13-%[1]s .+\.\n.*python:3\.13-%[1]s \(amd64\).*\.\n`
+	const image = `FROM python:3\.13-%[1]s\n\npython:3\.13-%[1]s .+\.\n.*python:3\.13-%[1]s \(amd64\).*\.\nThe exact build that was checked: python:3\.13-%[1]s@sha256:[0-9a-f]{64}\n`
 	if !regexp.MustCompile(`^` + fmt.Sprintf(image, "slim") + `\n` + fmt.Sprintf(image, "alpine") + `\nHow to choose: Use python:3\.13-alpine if .+\.\n\nChecked for amd64\. .+\.\n\nIMAGE .+ FIXABLE  NO FIX `).MatchString(out) {
 		t.Errorf("unexpected layout:\n%s", out)
 	}
-	if !strings.Contains(out, "\nNext: Build the application and run its tests on that image. If the build or tests fail on python:3.13-alpine because of the image, use python:3.13-slim instead. Tell the user which image you chose and why, ") {
+	if !strings.Contains(out, "\nNext: Build the application and run its tests on that image. If you chose python:3.13-alpine and the build or tests fail because of the image, use python:3.13-slim instead. Tell the user which image you chose and why, ") {
 		t.Errorf("no next steps:\n%s", out)
 	}
 }

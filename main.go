@@ -202,7 +202,7 @@ func printText(w io.Writer, r model.Result) {
 			if n > 0 {
 				fmt.Fprintln(w)
 			}
-			fmt.Fprintf(w, "FROM %s\n\n%s\n%s\n", p.Pinned, p.Why, p.Summary)
+			fmt.Fprintf(w, "FROM %s\n\n%s\n%s\nThe exact build that was checked: %s\n", p.Image, p.Why, p.Summary, p.Pinned)
 			// Only recommendations get this line, to keep the text short. The
 			// JSON answer has it for every image that has CVEs.
 			if p.Vulns.EPSS != nil {
@@ -213,7 +213,7 @@ func printText(w io.Writer, r model.Result) {
 		if r.HowToChoose != "" {
 			fmt.Fprintf(w, "\nHow to choose: %s\n\n", r.HowToChoose)
 		}
-		fmt.Fprintf(w, "Checked for %s. The digest can cover other processor types, which were not checked.\n\n", strings.Join(r.Arch, " and "))
+		fmt.Fprintf(w, "Checked for %s. The image can cover other processor types, which were not checked.\n\n", strings.Join(r.Arch, " and "))
 		fmt.Fprintf(w, "%-34s %6s %9s %7s %8s %7s %11s  %-15s  %s\n", "IMAGE", "SCORE", "SIZE MB", "VULNS", "FIXABLE", "NO FIX", "REBUILT", "SUPPORTED UNTIL", "LINUX UNTIL")
 		for _, s := range slices.Concat(all, r.RunnersUp, r.OtherCompared) {
 			fmt.Fprintf(w, "%-34s %6.1f %9.1f %7d %8d %7d %11s  %-15s  %s\n", s.Image, s.Score, s.SizeMB, s.Vulns.Total, s.Vulns.Fixable, s.Vulns.Unfixed, orUnknown(s.Rebuilt), orUnknown(s.Supported), orUnknown(s.OSSupported))
