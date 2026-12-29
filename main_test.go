@@ -56,7 +56,7 @@ func TestCLI(t *testing.T) {
 		t.Fatalf("%v %+v", err, r.Recommendations)
 	}
 	// Finish line: the same input and data give identical output.
-	timed := regexp.MustCompile(`"checked_at": "[^"]*"|Checked \S+`)
+	timed := regexp.MustCompile(`"checked_at": "[^"]*"|Checked [^.]+\.`)
 	for _, extra := range []string{"--json=true", "--json=false"} {
 		first, _ := cli(t, append(args, extra)...)
 		for range 10 {
@@ -64,7 +64,7 @@ func TestCLI(t *testing.T) {
 				t.Fatalf("output changed:\n%s\n%s", first, again)
 			}
 		}
-		if !strings.Contains(first, "python:3.13-slim") || !strings.Contains(first, "debian forky") {
+		if !strings.Contains(first, "python:3.13-slim") || !regexp.MustCompile(`debian\s+forky`).MatchString(first) {
 			t.Fatalf("incomplete answer:\n%s", first)
 		}
 	}
@@ -78,13 +78,17 @@ func TestTextAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The first line can be pasted into a Dockerfile as it is.
-	if !regexp.MustCompile(`^FROM python:3\.13-slim\n\npython:3\.13-slim .+\.\npython:3\.13-slim \(amd64\) has .+\.\nThe exact build that was checked: python:3\.13-slim@sha256:[0-9a-f]{64}\nChecked for amd64\. .+\.\n\nIMAGE `).MatchString(out) {
+	if !regexp.MustCompile(`(?s)^FROM python:3\.13-slim\n  python:3\.13-slim .+\.\n  - 1 vulnerability .+\n  - None are known to be used in attacks\n\nIMAGE `).MatchString(out) {
 		t.Errorf("unexpected layout:\n%s", out)
 	}
-	if !strings.Contains(out, "\nNext: Build the application and run its tests on this image. Tell the user that the numbers are for the build that was checked, ") {
-		t.Errorf("no next steps:\n%s", out)
+	if !regexp.MustCompile(`\n\nTo pin the exact build that was checked:\n  python:3\.13-slim@sha256:[0-9a-f]{64}\n\nChecked for amd64 only, on \d{4}-\d\d-\d\d \d\d:\d\d UTC\.`).MatchString(out) {
+		t.Errorf("unexpected end:\n%s", out)
 	}
-	if js, err := cli(t, append(args, "--json")...); err != nil || !strings.Contains(js, `"why": "python:3.13-slim is`) || !strings.Contains(js, `"os_supported_until": "2099-06-30"`) || !regexp.MustCompile(`"pinned": "python:3\.13-slim@sha256:[0-9a-f]{64}"`).MatchString(js) {
+	// Those are for an AI agent, which reads the JSON answer.
+	if strings.Contains(out, "Tell the user") {
+		t.Errorf("next steps in the text:\n%s", out)
+	}
+	if js, err := cli(t, append(args, "--json")...); err != nil || !strings.Contains(js, `"why": "python:3.13-slim is`) || !strings.Contains(js, "Tell the user") || !strings.Contains(js, `"os_supported_until": "2099-06-30"`) || !regexp.MustCompile(`"pinned": "python:3\.13-slim@sha256:[0-9a-f]{64}"`).MatchString(js) {
 		t.Errorf("%v\n%s", err, js)
 	}
 }
@@ -95,12 +99,59 @@ func TestTextAnswerWithTwoRecommendations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const image = `FROM python:3\.13-%[1]s\n\npython:3\.13-%[1]s .+\.\n.*python:3\.13-%[1]s \(amd64\).*\.\nThe exact build that was checked: python:3\.13-%[1]s@sha256:[0-9a-f]{64}\n`
-	if !regexp.MustCompile(`^` + fmt.Sprintf(image, "slim") + `\n` + fmt.Sprintf(image, "alpine") + `\nHow to choose: Use python:3\.13-alpine if .+\.\n\nChecked for amd64\. .+\.\n\nIMAGE .+ FIXABLE  NO FIX `).MatchString(out) {
+	if !regexp.MustCompile(`(?s)^FROM python:3\.13-slim\n.+\n\nFROM python:3\.13-alpine\n.+\n\nHow to choose: Use python:3\.13-alpine if .+\.\n\nIMAGE .+ FIXABLE  NO FIX .+\n  python:3\.13-slim@sha256:[0-9a-f]{64}\n  python:3\.13-alpine@sha256:[0-9a-f]{64}\n\nChecked `).MatchString(out) {
 		t.Errorf("unexpected layout:\n%s", out)
 	}
-	if !strings.Contains(out, "\nNext: Build the application and run its tests on that image. If you chose python:3.13-alpine and the build or tests fail because of the image, use python:3.13-slim instead. Tell the user which image you chose and why, ") {
-		t.Errorf("no next steps:\n%s", out)
+	// No vulnerabilities are listed for the Alpine image, which is not the same
+	// as there being none.
+	if !strings.Contains(out, "  - Alpine mostly does not list the ones with no fix, so there can be more\n") || !regexp.MustCompile(`\npython:3\.13-alpine +[0-9.]+ +0 +\? `).MatchString(out) {
+		t.Errorf("the Alpine image looks too good:\n%s", out)
+	}
+}
+
+func TestTextAnswerHidesNoProblem(t *testing.T) {
+	image := func(name, os string, v model.VulnSummary) model.Scored {
+		return model.Scored{Image: name, Pinned: name + "@sha256:0", OS: os, SizeMB: 1, Vulns: v}
+	}
+	attacked := model.VulnSummary{VulnCount: model.VulnCount{Total: 1, Unfixed: 1, UnfixedCritHigh: 1}, KnownExploited: []string{"CVE-1"}}
+	// The only critical one is partly fixed, so it counts as fixable.
+	partly := model.VulnSummary{VulnCount: model.VulnCount{Total: 1, Fixable: 1, UnfixedCritHigh: 1}, PartlyFixable: 1}
+	r := model.Result{
+		Arch: []string{"amd64"},
+		Recommendations: []model.Recommendation{
+			{Why: "why", Scored: image("a:1", "debian trixie", partly)},
+			{Why: "why", Scored: image("a:1-alpine", "alpine 3.25", model.VulnSummary{VulnCount: model.VulnCount{Total: 2, Unfixed: 2}})},
+		},
+		RunnersUp:    []model.Scored{image("a:1-with-a-very-long-name-that-goes-on-and-on", "debian trixie", attacked)},
+		Rejected:     []model.Rejected{{Image: "a:0", Reason: strings.Repeat("long reason ", 20)}},
+		Warnings:     []string{strings.Repeat("long warning ", 20)},
+		Freshness:    model.Freshness{CheckedAt: "2026-12-29T22:19:33Z", OldestData: "2026-12-29T00:38:50Z"},
+		UpdateNotice: "newer",
+	}
+	var b bytes.Buffer
+	printText(&b, r)
+	for _, want := range []string{
+		"FROM a:1\n",
+		"  - 1 vulnerability can be fixed by an update (0 critical or high). For 1, the\n    fix does not cover every package or processor type that is affected\n",
+		"  - Critical or high with no fix yet, or one that does not cover everything: 1\n",
+		"  - 2 vulnerabilities have no fix yet (0 critical or high)\n  - Alpine mostly",
+		"      2+  unknown",
+		"unknown      ! used in attacks\n",
+		"\nRejected a:0: long reason",
+		"\nWarning: long warning",
+		"\nChecked for amd64 only, on 2026-12-29 22:19 UTC. The oldest data used is from\n2026-12-29 00:38 UTC. ",
+		"\n\nnewer\n",
+	} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("no %q in:\n%s", want, b.String())
+		}
+	}
+	before, table, _ := strings.Cut(b.String(), "IMAGE ")
+	_, after, _ := strings.Cut(table, "\n\n")
+	for _, line := range strings.Split(before+after, "\n") {
+		if len(line) > textWidth || strings.TrimRight(line, " ") != line {
+			t.Errorf("too long, or ends in a space: %q", line)
+		}
 	}
 }
 

@@ -16,30 +16,40 @@ image-advisor fixes that. It's a small program that AI coding agents such as Cla
 $ image-advisor recommend --family python
 
 FROM python:3.15-slim
-
-python:3.15-slim is the only glibc image compared that fits the request and has no vulnerability that is being used in attacks.
-python:3.15-slim (amd64) has 126 known vulnerabilities. 3 can be fixed by an update, including 1 critical or high. 26 critical or high have no fix yet. None are known to be used in attacks.
-The exact build that was checked: python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
+  python:3.15-slim is the only glibc image compared that fits the request and
+  has no vulnerability that is being used in attacks.
+  - 3 vulnerabilities can be fixed by an update (1 critical or high)
+  - 123 vulnerabilities have no fix yet (26 critical or high)
+  - None are known to be used in attacks
 
 FROM python:3.15-alpine
+  python:3.15-alpine is the only musl image compared that fits the request.
+  - 8 vulnerabilities can be fixed by an update (3 critical or high)
+  - Alpine mostly does not list the ones with no fix, so there can be more
+  - None are known to be used in attacks
 
-python:3.15-alpine is the only musl image compared that fits the request.
-python:3.15-alpine (amd64) has 8 known vulnerabilities. 8 can be fixed by an update, including 3 critical or high. None are known to be used in attacks.
-The exact build that was checked: python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
+How to choose: Use python:3.15-alpine if everything the project installs works
+with musl, the C library in Alpine. If not, or if you are unsure, use
+python:3.15-slim, which has glibc. Do not choose by the vulnerability totals
+alone.
 
-How to choose: Use python:3.15-alpine if everything the project installs works with musl, the C library in Alpine. If not, or if you are unsure, use python:3.15-slim, which has glibc. Do not choose by the vulnerability totals alone.
+IMAGE               SIZE MB  FIXABLE  NO FIX  REBUILT     SUPPORTED UNTIL  LINUX UNTIL
+python:3.15-slim       44.6        3     123  2026-12-19  2031-10-31       2030-06-30
+python:3.15-alpine     20.0        8       ?  2026-12-16  2031-10-31       2028-11-01
+python:3.15           420.0       16     609  2026-12-19  2031-10-31       2030-06-30   ! used in attacks
 
-Checked for amd64. The image can cover other processor types, which were not checked.
+Warning: Alpine mostly does not list vulnerabilities that have no fix, so
+  python:3.15-alpine can have more than are shown. Do not compare its total or
+  its score with those of an image on another distribution.
+Warning: python:3.15 was compared but is not a safe fallback. It contains a
+  known-exploited vulnerability with no fix yet: CVE-2026-123158.
 
-IMAGE                               SCORE   SIZE MB   VULNS  FIXABLE  NO FIX     REBUILT  SUPPORTED UNTIL  LINUX UNTIL
-python:3.15-slim                     91.7      44.6     126        3     123  2026-12-19  2031-10-31       2030-06-30
-python:3.15-alpine                   86.6      20.0       8        8       0  2026-12-16  2031-10-31       2028-11-01
-python:3.15                          60.1     420.0     624       16     608  2026-12-19  2031-10-31       2030-06-30
-Warning: Alpine mostly does not list vulnerabilities that have no fix, so python:3.15-alpine can have more than are shown. Do not compare its total or its score with those of an image on another distribution.
-Warning: python:3.15 was compared but is not a safe fallback. It contains a known-exploited vulnerability with no fix yet: CVE-2026-123158.
-Next: Build the application and run its tests on that image. If you chose python:3.15-alpine and the build or tests fail because of the image, use python:3.15-slim instead. If they fail on python:3.15-slim because of the image, ask the user what to do. Every other glibc image compared contains a vulnerability that is being used in attacks and has no fix yet. Tell the user which image you chose and why, and give the numbers for both: python:3.15-slim has 126 known vulnerabilities (3 with a fix, 123 without), and python:3.15-alpine has 8 known vulnerabilities (8 with a fix, 0 without). Add that Alpine mostly does not list the ones without a fix, so its number can be too low. Add that the numbers are for the build that was checked, and the same name can point to a newer build later.
+To pin the exact build that was checked:
+  python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
+  python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
 
-Checked 2026-12-29T15:54:06Z. Oldest data used: 2026-12-28T19:43:29Z.
+Checked for amd64 only, on 2026-12-29 22:31 UTC. The oldest data used is from
+2026-12-29 00:38 UTC. Use --json for the full answer, with the scores.
 ```
 
 Fixed rules rank the images, not the AI, so the same facts always give the same answer. The one thing left to the AI is whether your project works on Alpine, because it can see your project and this tool can't. When there's no such choice, you get one image. It runs on your computer and needs no account or API key.
@@ -205,7 +215,7 @@ Only `--family` is required. AI coding agents have the same options, written wit
 | `--use-case` | | What the image is for. It's only repeated in the answer |
 | `--offline` | off | Use only what earlier requests saved |
 | `--epss` | off | Attach shadow-mode FIRST EPSS exploit probabilities (CLI only; does not affect scores or ranking) |
-| `--json` | off | Print the full answer as JSON. Command line only |
+| `--json` | off | Print the full answer as JSON, as AI coding agents get it. It also has the scores and what to do next. Command line only |
 
 Some common names work as shortcuts for `--family`:
 

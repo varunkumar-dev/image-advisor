@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -193,51 +194,166 @@ func recommend(ctx context.Context, args []string, out io.Writer) error {
 	return outcome(res)
 }
 
+// textWidth is where sentences are broken, so that a terminal doesn't break them
+// in the middle of a word.
+const textWidth = 80
+
+// printText writes the answer for a person. What only an AI agent needs, such as
+// next_steps, and the scores are in the JSON answer.
 func printText(w io.Writer, r model.Result) {
+	checked, full := "Checked", "Use --json for the full answer."
 	if len(r.Recommendations) == 0 {
-		fmt.Fprintln(w, r.Message)
+		printWrapped(w, "", "", r.Message)
 	} else {
 		var all []model.Scored
-		for n, p := range r.Recommendations {
-			if n > 0 {
-				fmt.Fprintln(w)
+		for _, p := range r.Recommendations {
+			// This line can be pasted into a Dockerfile as it is.
+			fmt.Fprintf(w, "FROM %s\n", p.Image)
+			printWrapped(w, "  ", "  ", p.Why)
+			for _, x := range vulnLines(p.Scored) {
+				printWrapped(w, "  - ", "    ", x)
 			}
-			fmt.Fprintf(w, "FROM %s\n\n%s\n%s\nThe exact build that was checked: %s\n", p.Image, p.Why, p.Summary, p.Pinned)
-			// Only recommendations get this line, to keep the text short. The
-			// JSON answer has it for every image that has CVEs.
-			if p.Vulns.EPSS != nil {
-				printEPSS(w, *p.Vulns.EPSS)
-			}
+			fmt.Fprintln(w)
 			all = append(all, p.Scored)
 		}
 		if r.HowToChoose != "" {
-			fmt.Fprintf(w, "\nHow to choose: %s\n\n", r.HowToChoose)
+			printWrapped(w, "How to choose: ", "", r.HowToChoose)
+			fmt.Fprintln(w)
 		}
-		fmt.Fprintf(w, "Checked for %s. The image can cover other processor types, which were not checked.\n\n", strings.Join(r.Arch, " and "))
-		fmt.Fprintf(w, "%-34s %6s %9s %7s %8s %7s %11s  %-15s  %s\n", "IMAGE", "SCORE", "SIZE MB", "VULNS", "FIXABLE", "NO FIX", "REBUILT", "SUPPORTED UNTIL", "LINUX UNTIL")
-		for _, s := range slices.Concat(all, r.RunnersUp, r.OtherCompared) {
-			fmt.Fprintf(w, "%-34s %6.1f %9.1f %7d %8d %7d %11s  %-15s  %s\n", s.Image, s.Score, s.SizeMB, s.Vulns.Total, s.Vulns.Fixable, s.Vulns.Unfixed, orUnknown(s.Rebuilt), orUnknown(s.Supported), orUnknown(s.OSSupported))
-		}
+		printTable(w, slices.Concat(all, r.RunnersUp, r.OtherCompared))
+		checked += " for " + strings.Join(r.Arch, " and ") + " only,"
+		full = "Use --json for the full answer, with the scores."
+	}
+	if len(r.Rejected)+len(r.OtherVariants)+len(r.Warnings) > 0 {
+		fmt.Fprintln(w)
 	}
 	for _, x := range r.Rejected {
-		fmt.Fprintf(w, "Rejected %s: %s\n", x.Image, x.Reason)
+		printWrapped(w, "Rejected ", "  ", x.Image+": "+x.Reason)
 	}
 	if len(r.OtherVariants) > 0 {
-		fmt.Fprintf(w, "Other variants: %s\n", strings.Join(r.OtherVariants, ", "))
+		printWrapped(w, "Other variants: ", "  ", strings.Join(r.OtherVariants, ", "))
 	}
 	for _, x := range r.Warnings {
-		fmt.Fprintf(w, "Warning: %s\n", x)
+		printWrapped(w, "Warning: ", "  ", x)
 	}
-	if len(r.NextSteps) > 1 { // the first one repeats what is at the top
-		fmt.Fprintf(w, "Next: %s\n", strings.Join(r.NextSteps[1:], " "))
+	fmt.Fprintln(w)
+	if len(r.Recommendations) > 0 {
+		fmt.Fprintln(w, "To pin the exact build that was checked:")
+		for _, p := range r.Recommendations {
+			fmt.Fprintf(w, "  %s\n", p.Pinned)
+		}
+		fmt.Fprintln(w)
 	}
-	fmt.Fprintf(w, "\nChecked %s. Oldest data used: %s.\n", r.Freshness.CheckedAt, r.Freshness.OldestData)
-	if r.UpdateNotice != "" {
+	printWrapped(w, "", "", fmt.Sprintf("%s on %s. The oldest data used is from %s. %s", checked, minute(r.Freshness.CheckedAt), minute(r.Freshness.OldestData), full))
+	if r.UpdateNotice != "" { // not wrapped, because it holds a command to copy
 		fmt.Fprintf(w, "\n%s\n", r.UpdateNotice)
 	}
 }
 
-func printEPSS(w io.Writer, e model.EPSSSummary) {
+// vulnLines says what is known about the vulnerabilities in a recommended image.
+func vulnLines(s model.Scored) []string {
+	v := s.Vulns
+	var out []string
+	if v.Total == 0 {
+		out = append(out, "No known vulnerabilities were found in the software listed for it")
+	}
+	if v.Fixable > 0 {
+		line := fmt.Sprintf("%s can be fixed by an update (%d critical or high)", vulnerabilities(v.Fixable), v.FixableCritHigh)
+		if v.PartlyFixable > 0 {
+			line += fmt.Sprintf(". For %d, the fix does not cover every package or processor type that is affected", v.PartlyFixable)
+		}
+		out = append(out, line)
+	}
+	// One that is only partly fixed counts as fixable, but also as critical or
+	// high without a fix. It must not go missing when nothing else lacks a fix.
+	partly := v.PartlyFixable > 0 && v.UnfixedCritHigh > 0
+	if v.Unfixed > 0 {
+		line := vulnerabilities(v.Unfixed) + " have no fix yet"
+		if v.Unfixed == 1 {
+			line = "1 vulnerability has no fix yet"
+		}
+		if !partly {
+			line += fmt.Sprintf(" (%d critical or high)", v.UnfixedCritHigh)
+		}
+		out = append(out, line)
+	}
+	if partly {
+		out = append(out, fmt.Sprintf("Critical or high with no fix yet, or one that does not cover everything: %d", v.UnfixedCritHigh))
+	}
+	if alpine(s) {
+		out = append(out, "Alpine mostly does not list the ones with no fix, so there can be more")
+	}
+	if len(v.KnownExploited) > 0 {
+		out = append(out, "Used in attacks: "+strings.Join(v.KnownExploited, ", "))
+	} else if v.Total > 0 {
+		out = append(out, "None are known to be used in attacks")
+	}
+	// Images without CVEs have no EPSS line.
+	if v.EPSS != nil {
+		out = append(out, epssLine(*v.EPSS))
+	}
+	return out
+}
+
+func vulnerabilities(n int) string {
+	if n == 1 {
+		return "1 vulnerability"
+	}
+	return fmt.Sprintf("%d vulnerabilities", n)
+}
+
+// alpine also covers an image that is Alpine on only some processor types.
+func alpine(s model.Scored) bool { return strings.Contains(s.OS, "alpine") }
+
+func printTable(w io.Writer, images []model.Scored) {
+	width := len("IMAGE")
+	for _, s := range images {
+		width = max(width, len(s.Image))
+	}
+	fmt.Fprintf(w, "%-*s  %7s  %7s  %6s  %-10s  %-15s  %s\n", width, "IMAGE", "SIZE MB", "FIXABLE", "NO FIX", "REBUILT", "SUPPORTED UNTIL", "LINUX UNTIL")
+	for _, s := range images {
+		noFix := strconv.Itoa(s.Vulns.Unfixed)
+		if alpine(s) { // a plain 0 would look better than what is known
+			noFix = "?"
+			if s.Vulns.Unfixed > 0 {
+				noFix = fmt.Sprintf("%d+", s.Vulns.Unfixed)
+			}
+		}
+		line := fmt.Sprintf("%-*s  %7.1f  %7d  %6s  %-10s  %-15s  %-11s", width, s.Image, s.SizeMB, s.Vulns.Fixable, noFix, orUnknown(s.Rebuilt), orUnknown(s.Supported), orUnknown(s.OSSupported))
+		if len(s.Vulns.KnownExploited) > 0 {
+			line += "  ! used in attacks"
+		}
+		fmt.Fprintln(w, strings.TrimRight(line, " "))
+	}
+}
+
+// printWrapped writes text in lines of up to textWidth. The first one starts with
+// first, and the others with rest. A longer word gets a line of its own.
+func printWrapped(w io.Writer, first, rest, text string) {
+	line, empty := first, true
+	for _, word := range strings.Fields(text) {
+		if !empty && len(line)+1+len(word) > textWidth {
+			fmt.Fprintln(w, line)
+			line, empty = rest, true
+		}
+		if !empty {
+			line += " "
+		}
+		line, empty = line+word, false
+	}
+	fmt.Fprintln(w, line)
+}
+
+// minute shortens a time in the answer to the minute.
+func minute(at string) string {
+	t, err := time.Parse(time.RFC3339, at)
+	if err != nil {
+		return orUnknown(at)
+	}
+	return t.UTC().Format("2006-01-02 15:04 UTC")
+}
+
+func epssLine(e model.EPSSSummary) string {
 	date := ""
 	if e.Date != "" {
 		date = " (" + e.Date + ")"
@@ -246,7 +362,7 @@ func printEPSS(w io.Writer, e model.EPSSSummary) {
 	if e.Missing > 0 {
 		missing = fmt.Sprintf(", %d unavailable", e.Missing)
 	}
-	fmt.Fprintf(w, "Shadow EPSS%s: %d scored%s, max %.1f%% (fixable %.1f%%, unfixed %.1f%%), %d high-risk (>=10%%). Does not affect score.\n",
+	return fmt.Sprintf("Shadow EPSS%s: %d scored%s, max %.1f%% (fixable %.1f%%, unfixed %.1f%%), %d high-risk (>=10%%). Does not affect score.",
 		date, e.Scored, missing, e.MaxScore*100, e.MaxFixable*100, e.MaxUnfixed*100, e.HighRisk)
 }
 
