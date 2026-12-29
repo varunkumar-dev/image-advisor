@@ -91,6 +91,14 @@ mkdir -p ~/.local/bin
 tar -xzf ~/Downloads/image-advisor_darwin_arm64.tar.gz -C ~/.local/bin image-advisor
 ```
 
+On Linux, you can also download and unpack the latest release in one go, after the `mkdir` command above. This skips the check in step 2:
+
+```bash
+curl -fL https://github.com/varunkumar-dev/image-advisor/releases/latest/download/image-advisor_linux_amd64.tar.gz | tar -xz -C ~/.local/bin image-advisor
+```
+
+On an ARM computer, change `amd64` to `arm64`.
+
 On Windows, unzip the file and put `image-advisor.exe` in any folder you like.
 
 The Mac and Windows programs aren't signed yet, so your computer may warn you or refuse to run them. On a Mac, this allows it:
